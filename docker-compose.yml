@@ -1,31 +1,90 @@
-# UNTESTED: Docker was not available in the authoring environment; written from the verified env-var contract.
-# Secrets below are placeholders: set real values in an untracked .env file (never commit it).
-# One-off: docker compose run --rm api sh -c "alembic upgrade head && python -m udi.platform.bootstrap acme Acme admin@example.com"
+# UNTESTED: Docker was not available in the authoring environment. The CI job `compose-smoke` (.github/workflows/ci.yml) builds and starts this and logs in; read docs/DEPLOYMENT.md.
+# Quick start:  cp .env.example .env  &&  edit .env (secrets!)  &&  docker compose up -d --build  &&  open http://localhost:8080
+# Single host / evaluation / small production behind your own TLS terminator. For Kubernetes see deploy/k8s/.
 x-udi-env: &udi-env
-  UDI_DATABASE_URL: postgresql+psycopg://udi:${POSTGRES_PASSWORD:?set in .env}@postgres/udi
-  UDI_REDIS_URL: redis://redis:6379/0
-  UDI_JWT_SECRET: ${UDI_JWT_SECRET:?set in .env (32+ chars)}
-  UDI_SECRETS_KEY: ${UDI_SECRETS_KEY:?set in .env (Fernet key)}
-  UDI_ADMIN_PASSWORD: ${UDI_ADMIN_PASSWORD:-}
+  UDI_DATABASE_URL: "postgresql+psycopg://udi:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/udi"
+  UDI_REDIS_URL: "redis://redis:6379/0"
+  UDI_JWT_SECRET: "${UDI_JWT_SECRET:?set UDI_JWT_SECRET in .env (32+ random characters)}"
+  UDI_SECRETS_KEY: "${UDI_SECRETS_KEY:?set UDI_SECRETS_KEY in .env (a Fernet key; BACK IT UP: without it stored connection secrets are unrecoverable)}"
+  UDI_AGENT_SIGNING_KEY: "${UDI_AGENT_SIGNING_KEY:-}"
+  UDI_PUBLIC_URL: "${UDI_PUBLIC_URL:-http://localhost:8080}"
+  UDI_TRUST_PROXY: "1"            # the web container forwards the browser's Host in X-Forwarded-Host
+  UDI_HSTS: "${UDI_HSTS:-0}"        # set 1 once the site is served ONLY over https
+  FORWARDED_ALLOW_IPS: "*"        # uvicorn trusts X-Forwarded-For from any peer: acceptable ONLY because the api port is not published (only `web` can reach it)
+  UDI_LICENCE_ENFORCEMENT: "${UDI_LICENCE_ENFORCEMENT:-on}"
+  UDI_LICENCE_PUBLIC_KEYS: "${UDI_LICENCE_PUBLIC_KEYS:-}"
+  UDI_ARTIFACT_DIR: "/data/artifacts"   # shared by api and workers: uploads, spooled chunks and run artifacts. For several hosts use S3 (UDI_ARTIFACT_BACKEND=s3, see docs/OBJECT_STORE.md)
+  UDI_LOG_LEVEL: "${UDI_LOG_LEVEL:-INFO}"
+x-udi-service: &udi-service
+  build: ./backend
+  image: udi-backend:local   # one image for every backend role
+  restart: unless-stopped
+  environment: *udi-env
+  volumes: [artifacts:/data/artifacts]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+
 services:
   postgres:
     image: postgres:16
-    environment: { POSTGRES_USER: udi, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set in .env}", POSTGRES_DB: udi }
+    restart: unless-stopped
+    environment: { POSTGRES_USER: udi, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}", POSTGRES_DB: udi }
     volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U udi -d udi"], interval: 5s, timeout: 3s, retries: 20 }
   redis:
     image: redis:7
+    restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     volumes: [redisdata:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 20 }
+
+  # One-shot: schema migrations, then create the organisation and its administrator if they do not exist yet (idempotent; UDI_ADMIN_PASSWORD is only used the first time:
+  # remove it from .env afterwards).
+  migrate:
+    build: ./backend
+    image: udi-backend:local
+    environment:
+      <<: *udi-env
+      UDI_ADMIN_PASSWORD: ${UDI_ADMIN_PASSWORD:-}
+      UDI_ORG_CODE: ${UDI_ORG_CODE:-acme}
+      UDI_ORG_NAME: ${UDI_ORG_NAME:-Acme}
+      UDI_ADMIN_EMAIL: "${UDI_ADMIN_EMAIL:?set UDI_ADMIN_EMAIL in .env}"
+    command: ["sh", "-c", "alembic upgrade head && python -m udi.platform.bootstrap \"$${UDI_ORG_CODE}\" \"$${UDI_ORG_NAME}\" \"$${UDI_ADMIN_EMAIL}\""]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+
   api:
-    build: ./backend
-    environment: *udi-env
-    depends_on: [postgres, redis]
-    ports: ["8000:8000"]
+    <<: *udi-service
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    # not published: reachable only through `web`
+
   worker:
-    build: ./backend
+    <<: *udi-service
     command: ["python", "-m", "udi.worker"]
-    environment: *udi-env
-    depends_on: [postgres, redis]
-    deploy: { replicas: 2 }   # scale horizontally: docker compose up --scale worker=4
-    stop_grace_period: 60s    # SIGTERM -> finish current chunk, checkpoint, hand the job back
-volumes: { pgdata: {}, redisdata: {} }
+    deploy: { replicas: 2 }          # scale: docker compose up -d --scale worker=4
+    stop_grace_period: 60s           # SIGTERM -> finish the current chunk, checkpoint, hand the job back
+
+  scheduler:
+    <<: *udi-service
+    command: ["python", "-m", "udi.scheduler"]   # safe to run several (compare-and-set claim); one is enough
+  notifier:
+    <<: *udi-service
+    command: ["python", "-m", "udi.notifier"]    # sends notification outbox messages; one is enough
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    environment: { API_UPSTREAM: "api:8000", UPLOAD_MAX_BODY: "${UPLOAD_MAX_BODY:-210m}" }
+    ports: ["${WEB_PORT:-8080}:8080"]   # put your TLS terminator in front of this (it must pass Host and set X-Forwarded-Proto)
+    depends_on: { api: { condition: service_healthy } }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/nginx-health"], interval: 10s, timeout: 3s, retries: 6 }
+
+volumes: { pgdata: {}, redisdata: {}, artifacts: {} }

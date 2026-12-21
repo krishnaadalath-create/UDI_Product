@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 export function StatusBadge({ status }: { status: string }) {
   const cls = { SUCCEEDED: "ok", PUBLISHED: "ok", HEALTHY: "ok", RUNNING: "run", PENDING: "run", QUEUED: "run", PAUSED: "warn", CANCELLED: "neutral", TRIGGERED: "ok", CLAIMED: "run", SENT: "ok", ONLINE: "ok", OFFLINE: "bad", REVOKED: "bad", DONE: "ok", ACTIVE: "ok", EXPIRED: "warn", APPROVED: "ok", REJECTED: "bad", CONSUMED: "neutral", DELIVERED: "run", ABANDONED: "bad", SUPPRESSED: "neutral", SENDING: "run", MISSED: "bad", ERROR: "bad",
     SKIPPED_OVERLAP: "warn", SKIPPED_BLACKOUT: "warn", SKIPPED_NOT_DEPLOYED: "warn", DRAFT: "neutral", UNTESTED: "neutral",
-    PARTIAL_SUCCESS: "warn", SKIPPED: "warn", FAILED: "bad", RETIRED: "neutral" }[status] ?? "neutral";
+    PARTIAL_SUCCESS: "warn", SKIPPED: "warn", FAILED: "bad", RETIRED: "neutral", READY: "ok", NEEDS_REVIEW: "warn", QUARANTINED: "bad", DELETED: "neutral" }[status] ?? "neutral";
   return <span className={`badge ${cls}`}>{status.replaceAll("_", " ")}</span>;
 }
 

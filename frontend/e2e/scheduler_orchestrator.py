@@ -10,7 +10,7 @@ with open(data / "in.csv", "w", newline="") as f:
     w = csv.writer(f); w.writerow(["id", "v"]); [w.writerow([i, i * 2]) for i in range(1, 51)]
 import cryptography.fernet as F
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 's.db').as_posix()}", "UDI_JWT_SECRET": "sc-secret-" * 5,
-       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-admin-password-1", "UDI_API_URL": "http://127.0.0.1:8012",
+       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1", "UDI_API_URL": "http://127.0.0.1:8012",
        "UDI_POLL_SECONDS": "0.3", "UDI_SCHEDULER_TICK_SECONDS": "2", "PYTHONUNBUFFERED": "1"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head"); sh("udi.platform.bootstrap", "acme", "Acme", "admin@acme.com")
@@ -27,10 +27,10 @@ try:
     start([sys.executable, "-m", "udi.worker"], BACKEND, "worker")
     start([sys.executable, "-m", "udi.scheduler"], BACKEND, "scheduler")
     c = httpx.Client(base_url="http://127.0.0.1:8012/api/v1", timeout=30)
-    c.headers["Authorization"] = "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-admin-password-1"}).json()["access_token"]
+    c.headers["Authorization"] = "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-zebra-orbit-pass-1"}).json()["access_token"]
     c.post("/connections", json={"code": "files", "name": "f", "connector_type": "csv"})
     c.put("/connections/files/environments/DEV", json={"settings": {"base_dir": str(data)}})
-    uid = c.post("/users", json={"email": "viewer@acme.com", "password": "viewer-password-1"}).json()["id"]
+    uid = c.post("/users", json={"email": "viewer@acme.com", "password": "quartz-meadow-pass-9"}).json()["id"]
     c.post(f"/users/{uid}/roles", json={"role": "Viewer", "environment": "DEV"})
     flow = {"nodes": [{"id": "s", "type": "source", "config": {"connection": "files", "object": "in.csv"}},
                       {"id": "t", "type": "target", "config": {"connection": "files", "object": "out.csv"}}], "edges": [{"source": "s", "target": "t"}]}

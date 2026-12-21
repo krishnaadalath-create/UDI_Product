@@ -11,6 +11,7 @@ from udi.engine.executor import Executor, FlowInvalid
 from udi.engine.graph import Flow as FlowDef
 from udi.engine.store import Store
 from udi.platform import models as m
+from udi.platform import agent_exec
 from udi.platform import licence as lic
 from udi.platform.registry import build_registry
 from udi.platform.security import SecretsProvider
@@ -52,11 +53,22 @@ def start_execution(db: Session, *, store: Store, secrets: SecretsProvider, enqu
     busy = store.active_run(org_id, flow.code, env.code)
     if busy:  # overlap prevention: one active execution per flow per environment
         raise StartError("ALREADY_RUNNING", f"execution {busy} of this flow is still active in {env.code}")
+    agent_id = agent_exec.agent_for(env)
+    if agent_id:  # this environment runs executions entirely on a Secure Agent: fail fast, with a clear reason, before a run row exists
+        from udi.agent.gateway import get_gateway
+        from udi.sdk import ConnectorError
+        try:
+            agent_exec.plan(db, org_id, env, v.definition, agent_id)
+            agent_exec.ensure_capable(get_gateway().check_agent(agent_id, org_id))
+        except agent_exec.AgentExecError as e:
+            raise StartError(e.code, e.message) from e
+        except ConnectorError as e:
+            raise StartError(e.code, str(e)) from e
     fdef = FlowDef.model_validate({**v.definition, "code": flow.code}).model_copy(update={"version": v.version})
     reg = build_registry(db, org_id, env, secrets, False)  # validation needs capabilities only
     try:
         run_id = Executor(reg, store).prepare(fdef, environment_code=env.code, flow_version_id=v.id,
-                                              triggered_by=actor_id or f"{source}:{source_ref or ''}", org_id=org_id)
+                                              triggered_by=actor_id or f"{source}:{source_ref or ''}", org_id=org_id, agent_id=agent_id)
     except FlowInvalid as e:
         raise StartError("FLOW_INVALID", str(e)) from e
     db.add(m.AuditEvent(org_id=org_id, actor_id=actor_id, action="execution.start", entity_type="execution",

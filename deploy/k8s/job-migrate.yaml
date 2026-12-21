@@ -1,0 +1,29 @@
+# Run BEFORE rolling out a new version (and once on first install). Not part of kustomization.yaml because Job specs are immutable: delete the old Job first.
+#   kubectl -n udi delete job udi-migrate --ignore-not-found && kubectl apply -f deploy/k8s/job-migrate.yaml && kubectl -n udi wait --for=condition=complete job/udi-migrate --timeout=300s
+# `alembic upgrade head` is the schema; `--seed-only` grants newly added permissions to the built-in roles on every upgrade; the bootstrap step creates the organisation +
+# administrator ONLY if missing (idempotent) and only runs when UDI_ADMIN_EMAIL is provided. Provide the one-time admin settings as a
+# separate Secret that you delete afterwards:  kubectl -n udi create secret generic udi-bootstrap --from-literal=UDI_ORG_CODE=acme --from-literal=UDI_ORG_NAME=Acme \
+#   --from-literal=UDI_ADMIN_EMAIL=you@example.com --from-literal=UDI_ADMIN_PASSWORD='a-long-passphrase-without-your-name'
+apiVersion: batch/v1
+kind: Job
+metadata: { name: udi-migrate, namespace: udi }
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: udi-backend:latest            # CHANGE: the SAME image/tag you are about to roll out
+          command: ["sh", "-c", "alembic upgrade head && python -m udi.platform.bootstrap --seed-only && if [ -n \"$UDI_ADMIN_EMAIL\" ]; then python -m udi.platform.bootstrap \"$UDI_ORG_CODE\" \"$UDI_ORG_NAME\" \"$UDI_ADMIN_EMAIL\"; fi"]
+          envFrom:
+            - secretRef: { name: udi-secrets }
+            - secretRef: { name: udi-bootstrap, optional: true }   # only needed the first time; delete the Secret afterwards
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }

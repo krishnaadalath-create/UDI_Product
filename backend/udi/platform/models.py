@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import (JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, event)
+from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, event)
 from sqlalchemy import false as sa_false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -70,6 +70,107 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     password_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # sessions issued before this are rejected
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # consecutive wrong passwords; reset by a success
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # temporary lockout after too many failures
+
+
+class AuthSession(Base):
+    """One signed-in session = one token (its `jti`). A token is only honoured while its session exists, is not revoked and has not expired,
+    so a user can sign out, see and end their other sessions, and an administrator can end all of someone's sessions at once."""
+    __tablename__ = "auth_sessions"
+    __table_args__ = (Index("ix_auth_sessions_user", "user_id", "revoked_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)  # the token's jti
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    user_agent: Mapped[str] = mapped_column(String(200), default="")
+    method: Mapped[str] = mapped_column(String(16), default="password")  # password | oidc | saml
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_reason: Mapped[str] = mapped_column(String(48), default="")
+
+
+class SsoProvider(Base):
+    """An identity provider an organisation signs in with (OpenID Connect or SAML 2.0). Secrets (the OIDC client secret) live in the secrets store under
+    `client_secret_ref`, never here. A provider can only sign people in once an administrator has enabled it."""
+    __tablename__ = "sso_providers"
+    __table_args__ = (UniqueConstraint("org_id", "name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"))
+    name: Mapped[str] = mapped_column(String(100))
+    kind: Mapped[str] = mapped_column(String(8))  # oidc | saml
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # OpenID Connect
+    issuer: Mapped[str] = mapped_column(String(500), default="")
+    client_id: Mapped[str] = mapped_column(String(300), default="")
+    client_secret_ref: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    scopes: Mapped[str] = mapped_column(String(200), default="openid email profile")
+    discovery: Mapped[dict] = mapped_column(JSONType, default=dict)  # cached endpoints + fetched_at
+    # SAML 2.0
+    idp_entity_id: Mapped[str] = mapped_column(String(500), default="")
+    idp_sso_url: Mapped[str] = mapped_column(String(500), default="")
+    idp_certificates: Mapped[list] = mapped_column(JSONType, default=list)  # PEM certificates the IdP signs with (more than one allows rotation)
+    sp_entity_id: Mapped[str] = mapped_column(String(500), default="")
+    # shared policy
+    allowed_domains: Mapped[list] = mapped_column(JSONType, default=list)  # e-mail domains allowed to sign in through this provider ([] = any)
+    jit_provisioning: Mapped[bool] = mapped_column(Boolean, default=False)  # create the user on first sign-in (needs allowed_domains and default_role)
+    default_role: Mapped[str] = mapped_column(String(64), default="")
+    group_claim: Mapped[str] = mapped_column(String(100), default="")
+    group_role_map: Mapped[dict] = mapped_column(JSONType, default=dict)  # IdP group -> role name (applied when a user is created)
+    email_claim: Mapped[str] = mapped_column(String(100), default="email")
+    require_verified_email: Mapped[bool] = mapped_column(Boolean, default=True)
+    enforce: Mapped[bool] = mapped_column(Boolean, default=False)  # password sign-in refused for everyone except administrators (break-glass)
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class UserIdentity(Base):
+    """Links a user to a person at an identity provider by the provider's stable subject, NOT by e-mail (e-mail addresses change and can be re-used)."""
+    __tablename__ = "user_identities"
+    __table_args__ = (UniqueConstraint("provider_id", "subject"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    provider_id: Mapped[str] = mapped_column(ForeignKey("sso_providers.id", ondelete="CASCADE"))
+    subject: Mapped[str] = mapped_column(String(300))
+    email_at_link: Mapped[str] = mapped_column(String(320), default="")
+    linked_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SsoTransaction(Base):
+    """One sign-in attempt in flight: the unguessable `state`, bound to the browser that started it (cookie hash), single use, short-lived."""
+    __tablename__ = "sso_transactions"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # the state / RelayState
+    provider_id: Mapped[str] = mapped_column(ForeignKey("sso_providers.id", ondelete="CASCADE"))
+    binding_hash: Mapped[str] = mapped_column(String(64))
+    nonce: Mapped[str] = mapped_column(String(64), default="")
+    code_verifier: Mapped[str] = mapped_column(String(128), default="")
+    request_id: Mapped[str] = mapped_column(String(80), default="")  # SAML AuthnRequest ID the response must answer
+    return_to: Mapped[str] = mapped_column(String(300), default="/")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SsoExchange(Base):
+    """A one-time code handed to the browser after a successful sign-in, traded for the real token by the page itself. The token never travels in a URL."""
+    __tablename__ = "sso_exchanges"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # sha256 of the code
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    method: Mapped[str] = mapped_column(String(16))
+    return_to: Mapped[str] = mapped_column(String(300), default="/")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class SsoAssertion(Base):
+    """SAML assertion ids already accepted: a captured response cannot be replayed."""
+    __tablename__ = "sso_assertions"
+    id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(36))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
 
 
 class UserRoleAssignment(Base):
@@ -234,6 +335,33 @@ class ApprovalPolicy(Base):
     ttl_hours: Mapped[int] = mapped_column(Integer, default=72)
     updated_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
+class ManagedFile(Base):
+    """An uploaded data file. The bytes live in the artifact store (local directory or S3-compatible object store) under `object_key`, which is
+    generated by UDI and never derived from the client's file name. `status`: READY (usable), NEEDS_REVIEW (detection found a problem, e.g. duplicate
+    headers: usable once overridden), QUARANTINED (scan failed or could not verify), DELETED, EXPIRED. The record outlives the bytes (audit)."""
+    __tablename__ = "managed_files"
+    __table_args__ = (Index("ix_managed_files_scope", "org_id", "environment_id", "name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_id)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"))
+    environment_id: Mapped[str] = mapped_column(ForeignKey("environments.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    object_key: Mapped[str] = mapped_column(String(300))
+    file_type: Mapped[str] = mapped_column(String(16))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    sha256: Mapped[str] = mapped_column(String(64))
+    uploaded_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    status: Mapped[str] = mapped_column(String(16), default="READY")
+    scan_status: Mapped[str] = mapped_column(String(16), default="not_scanned")
+    scan_detail: Mapped[str] = mapped_column(Text, default="")
+    detected: Mapped[dict] = mapped_column(JSONType, default=dict)  # encoding, delimiter, header, sheets, columns (name/type/nullable), row count, warnings, problems
+    options: Mapped[dict] = mapped_column(JSONType, default=dict)  # the user's overrides of the detection
+    retention_days: Mapped[int] = mapped_column(Integer, default=90)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class PublishApprovalPolicy(Base):

@@ -7,7 +7,7 @@ const errs = []; page.on("pageerror", (e) => errs.push(e.message));
 page.on("dialog", (d) => { console.log("  dialog:", d.message()); d.accept(); });
 const step = (s) => console.log("•", s);
 await page.goto("http://localhost:5173/");
-await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-admin-password-1");
+await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-zebra-orbit-pass-1");
 await page.getByRole("button", { name: "Sign in" }).click();
 await page.getByRole("link", { name: "Integrations", exact: true }).click();  // the landing page is the dashboard now
 await page.getByRole("link", { name: "big" }).click();
@@ -37,8 +37,8 @@ await page.waitForFunction(() => /CANCELLED/.test(document.querySelector("h1")?.
 step("CANCELLED: " + (await page.locator("tbody tr").first().innerText()).replace(/\s+/g, " "));
 await page.getByRole("button", { name: "Retry unfinished targets" }).waitFor(); step("'Retry unfinished targets' offered for the cancelled run");
 await page.getByRole("link", { name: "Workers" }).click();
-await page.getByRole("heading", { name: /Workers/ }).waitFor(); await page.locator("tbody tr").first().waitFor();
-step("workers page: " + (await page.locator("tbody").innerText()).replace(/\s+/g, " ").slice(0, 160));
+await page.getByRole("heading", { name: /Workers/ }).waitFor(); const wt = page.locator("table").last(); await wt.locator("tbody tr").first().waitFor();  // the page also has the storage card's table
+step("workers page: " + (await wt.locator("tbody").innerText()).replace(/\s+/g, " ").slice(0, 160));
 await page.screenshot({ path: `${SP}/7-workers.png` });
 console.log(errs.length ? "PAGE ERRORS: " + errs.join(" | ") : "no page errors");
 await b.close();

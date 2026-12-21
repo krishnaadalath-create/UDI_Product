@@ -21,7 +21,7 @@ from sqlalchemy.engine import make_url
 from udi.sdk.egress import EgressDenied, EgressPolicy
 
 _URLISH = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*://")
-FILE_TYPES = {"csv", "json", "excel"}
+FILE_TYPES = {"csv", "json", "excel", "xml"}
 
 
 class PolicyDenied(Exception):
@@ -51,7 +51,7 @@ class AgentPolicy:
             if not p.hostname:
                 raise PolicyDenied(f"cannot determine the destination host of '{u[:60]}'")
             hosts.append((p.hostname.lower(), p.port or (443 if p.scheme in ("https", "wss") else 80)))
-        if ctype in ("rest", "fusion") and s.get("base_url"):
+        if ctype in ("rest", "fusion", "ebs") and s.get("base_url"):
             url(str(s["base_url"]))
         elif ctype == "soap" and s.get("endpoint_url"):
             url(str(s["endpoint_url"]))

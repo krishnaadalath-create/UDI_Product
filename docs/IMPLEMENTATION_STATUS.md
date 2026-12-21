@@ -1,4 +1,4 @@
-# Implementation Status (as of 2026-12-18, after environment promotion)
+# Implementation Status (as of 2026-12-19, after the deployment files)
 
 ## Done and tested (49 passing tests: `cd backend && python -m pytest`)
 **Engine (slice 1):** Connector SDK, safe expressions, graph validation, operators (map/filter/join/lookup/
@@ -211,3 +211,50 @@ confidence and warnings -> tick -> add). Header updated: "after mapping suggesti
 Configurable promotion path + optional successful-run gate, active-version/rollback semantics, preflight and promote, deployment history, detailed
 version comparison, cross-environment overview, Promotion page (matrix, readiness checklist with Re-check, promote/rollback, compare, history, path editor).
 Migration 0012. Header updated: "after environment promotion".
+
+
+## Added: object-store adapter (after environment promotion)
+`udi/object_store.py` (S3-compatible `ArtifactStore`), `build_store()` selection by environment, `python -m udi.artifacts check`, storage status endpoints and
+Workers-page card, `docs/OBJECT_STORE.md`. Header updated: "after the object-store adapter". boto3 added to requirements (moto for tests).
+
+
+## Added: whole execution on a Secure Agent (after the object-store adapter)
+`udi/platform/agent_exec.py` (control plane), `udi/agent/execution.py` (agent), `run_flow` instruction + `POST /agent/run-report`, per-environment setting API and UI,
+worker hand-off, sweeper, `python -m udi.agent runs|errors`, migration 0013 (`execution_runs.agent_id`, `last_report_at`). Docs: `docs/SECURE_AGENT.md`. Header updated:
+"after whole execution on the agent".
+
+
+## Added: file upload and file management (after whole execution on the agent)
+`udi/files/` (detect, validate, scan, readers, service, catalog), `managed_files` connector, `/api/v1/files` (upload, list/filter/sort/page, detail, preview, download, reading
+options, rescan, delete, settings), streaming `put_file/get_file` in both artifact stores, retention in the scheduler, Files page, designer file-name suggestions, permissions
+`file.read/upload/download/delete`, migration 0014. Docs: `docs/FILES.md`. Header updated: "after file management".
+
+
+## Added: XML connector (after file management)
+`udi/connectors/xml_connector.py` (read/write/discover, registered as `xml`), XML read in the SFTP connector, agent `allowed_dirs` confinement, designer hints and option examples. Header updated: "after the XML connector".
+
+
+## Added: security hardening (after the XML connector) - see docs/SECURITY.md, decisions #83-92
+Server-side sessions (revocation, session lists), account lockout + unlock, password policy, OpenID Connect and SAML 2.0 single sign-on (provider administration,
+enforcement with break-glass, optional account creation that cannot grant administrator), Origin check + security headers, an every-route authentication test,
+`scripts/security_scan.py` (pip-audit, npm audit, bandit). Frontend: sign-in buttons, `/login/sso` landing, Single sign-on admin page, Account sessions, Users lock/unlock/sign-out-everywhere.
+Migrations 0015 (sessions, lockout) and 0016 (SSO). New permission `sso.manage` (re-run `udi.platform.bootstrap` on existing databases). signxml and lxml added to requirements.
+**Tested against our own mock identity providers only; not against a real Okta/Entra/Keycloak/ADFS.**
+
+
+## Added: Oracle EBS connector (after security hardening) - **UNVERIFIED against a real EBS instance**, decisions #93-96, docs/ORACLE_EBS.md
+`udi/connectors/ebs/` (catalogue, ISG client, `isg:` read/write, `request:` concurrent requests with a submit-once state machine), registered as `ebs`, Secure Agent destination policy,
+designer option examples and connection hints. `tests/ebs_sim.py` is the authors' model of EBS, not EBS. No migration. Header of this file is unchanged until the full re-run is recorded.
+
+
+## Added: performance and load testing (after the Oracle EBS connector) - docs/PERFORMANCE.md, decisions #97-101
+`perf/` (engine, queue, API and upload benchmarks), `tests/test_performance_guards.py`. The load test found and this slice fixed: a connection-pool deadlock under concurrency (separate
+store pool, configurable pool), N+1 queries and over-fetching on the flow and execution lists, a missing composite index (migration 0017), writes on read, an expensive uncached dashboard,
+and unbounded session-row growth (scheduler housekeeping). Measured on one machine with SQLite only: not PostgreSQL, Redis, S3 or a real network.
+
+
+## Added: deployment files (after performance and load testing) - docs/DEPLOYMENT.md, decisions #102-106 - **UNTESTED with Docker, Kubernetes, PostgreSQL or a CI runner**
+`backend/Dockerfile` (multi-stage, runtime deps only, pinned by `requirements.lock`), `frontend/Dockerfile` + nginx template and security headers, `docker-compose.yml` (postgres, redis, migrate,
+api, worker, scheduler, notifier, web), `.env.example`, `deploy/k8s/` (Kustomize: deployments, services, ingress, HPAs, PDBs, NetworkPolicy, migration Job), `.github/workflows/ci.yml` (backend, frontend,
+security, postgres, compose-smoke, kubernetes-manifests), `scripts/smoke.py`, `scripts/compose_smoke.sh`, `scripts/make_lock.py`. Code changes it needed: `/readyz`, `bootstrap --seed-only`, bootstrap no longer
+requires the password variable when the admin exists, `psycopg` in the requirements, requirements split. Migration: none.

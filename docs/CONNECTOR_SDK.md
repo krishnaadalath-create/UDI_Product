@@ -35,11 +35,12 @@ SFTP connects to the validated address). Redirects are off by default, re-valida
 ## Built-in connectors
 | Type | Read | Write | Notes |
 |---|---|---|---|
+| xml | yes (auto-detected or chosen record element; attributes `@a`, nesting `a.b`, repeats `a[2]`; streaming) | yes: chunks stored as atomic parts keyed by idempotency key, assembled into ONE well-formed document at `finalize_write` (overwrite or append) | local directory (`base_dir`), path-traversal guarded; DTDs/entities forbidden (XXE, entity bombs); invalid XML characters replaced with U+FFFD |
 | csv / json / excel | yes | csv only | local directory (`base_dir`), path-traversal guarded |
 | database | yes | yes (atomic ledger in the same transaction => exact reconcile) | identifiers by reflection, never interpolated |
 | rest | yes | yes | see `udi/connectors/rest_connector.py` docstring: auth (basic/bearer/api_key/OAuth2 client-credentials), offset/page/cursor/next-url/link-header pagination, `Retry-After` aware retries, rate limit, idempotency header, path templates (URL-encoded), same-origin guard on API-provided links |
 | soap | yes | yes | SOAP 1.1/1.2, WS-Security UsernameToken, defusedxml (no XXE/entity bombs), WSDL used only to list operations; no MTOM/WS-Addressing/signing |
-| sftp | yes (csv/tsv/jsonl/json/xlsx, globs) | csv | host key MUST be pinned; password or private key; confined to `base_dir` incl. server realpath; ledger-based writes; atomic `.part` -> rename via `finalize_write` |
+| sftp | yes (csv/tsv/jsonl/json/xlsx/xml, globs) | csv | host key MUST be pinned; password or private key; confined to `base_dir` incl. server realpath; ledger-based writes; atomic `.part` -> rename via `finalize_write` |
 
 ## Writing a new connector
 1. Subclass `Connector`, set honest `Capabilities`. 2. Never log or raise with secrets/data. 3. Stream. 4. If you open a socket use

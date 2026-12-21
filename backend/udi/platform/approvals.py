@@ -36,6 +36,11 @@ def expire_stale(db: Session, org_id: str | None = None) -> int:
     q = update(m.ApprovalRequest).where(m.ApprovalRequest.status.in_(LIVE), m.ApprovalRequest.expires_at <= now())
     if org_id:
         q = q.where(m.ApprovalRequest.org_id == org_id)
+    probe = select(m.ApprovalRequest.id).where(m.ApprovalRequest.status.in_(LIVE), m.ApprovalRequest.expires_at <= now())
+    if org_id:
+        probe = probe.where(m.ApprovalRequest.org_id == org_id)
+    if db.execute(probe.limit(1)).first() is None:  # reads (dashboard, approval lists) must not take the database's write lock when there is nothing to expire
+        return 0
     n = db.execute(q.values(status="EXPIRED", active_key=None, decided_at=now())).rowcount
     return n or 0
 

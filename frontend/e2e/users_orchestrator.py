@@ -8,7 +8,7 @@ import os as _os; _os.environ.setdefault("UDI_LICENCE_ENFORCEMENT", "off")  # th
 work = SP / "us"; work.mkdir(exist_ok=True)
 for f in work.glob("u.db*"): f.unlink()
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'u.db').as_posix()}", "UDI_JWT_SECRET": "us-secret-" * 5, "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(),
-       "UDI_ADMIN_PASSWORD": "mp-admin-password-1", "UDI_API_URL": "http://127.0.0.1:8017", "UDI_INLINE_WORKER": "1", "PYTHONUNBUFFERED": "1"}
+       "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1", "UDI_API_URL": "http://127.0.0.1:8017", "UDI_INLINE_WORKER": "1", "PYTHONUNBUFFERED": "1"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head"); sh("udi.platform.bootstrap", "acme", "Acme", "admin@acme.com")
 procs = []
@@ -21,10 +21,10 @@ try:
         try:
             if httpx.get("http://127.0.0.1:8017/healthz").status_code == 200 and httpx.get("http://localhost:5173/").status_code == 200: break
         except Exception: time.sleep(0.5)
-    r = subprocess.run(["node", str(SP / "users_ui.mjs"), str(SP), json.dumps({"pw": "mp-admin-password-1"})], cwd=SP, capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["node", str(SP / "users_ui.mjs"), str(SP), json.dumps({"pw": "mp-zebra-orbit-pass-1"})], cwd=SP, capture_output=True, text=True, timeout=300)
     print(r.stdout, r.stderr[-1800:])
     c = httpx.Client(base_url="http://127.0.0.1:8017/api/v1", timeout=30)
-    H = {"Authorization": "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-admin-password-1"}).json()["access_token"]}
+    H = {"Authorization": "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-zebra-orbit-pass-1"}).json()["access_token"]}
     acts = [a["action"] for a in c.get("/audit?limit=200", headers=H).json()["items"]]
     print("audit actions seen by the server:", sorted({a for a in acts if a.startswith(("user.", "auth.change"))}))
     import sqlite3

@@ -247,6 +247,13 @@ export const HDL_SAMPLE = { kind: "hdl", code: "WORKER_LOAD", description: "Repl
   import: { account: "hcm/dataloader/import" } };
 
 export const OPTION_EXAMPLES: Record<string, Partial<Record<"source" | "target", { label: string; value: Record<string, unknown> }[]>>> = {
+  xml: {
+    source: [{ label: "Choose the record element (default: the most frequent child element)", value: { record: "person" } }],
+    target: [
+      { label: "New document: <people><person>…</person></people>", value: { root: "people", record: "person", mode: "overwrite" } },
+      { label: "Add records to the existing document", value: { root: "people", record: "person", mode: "append" } },
+    ],
+  },
   rest: {
     source: [
       { label: "Offset pagination", value: { records_path: "data", page_size: 100, pagination: { type: "offset", limit_param: "limit", offset_param: "offset" } } },
@@ -274,6 +281,17 @@ export const OPTION_EXAMPLES: Record<string, Partial<Record<"source" | "target",
       { label: "Run an ESS job (object ess:submit)", value: { job_package: "/oracle/apps/ess/...", job_def: "JobDefName", parameters: "" } },
     ],
   },
+  ebs: {
+    source: [
+      { label: "ISG service call (object isg:SERVICE/operation)", value: { input: {}, records_path: "OutputParameters" } },
+      { label: "Paged ISG call (the operation's own offset/limit parameters)", value: { input: {}, page_size: 100, pagination: { offset_param: "P_OFFSET", limit_param: "P_LIMIT" } } },
+    ],
+    target: [
+      { label: "One ISG call per record (object isg:SERVICE/operation)", value: { record_param: "P_RECORD", input: {} } },
+      { label: "One ISG call per chunk (object isg:SERVICE/operation)", value: { batch_param: "P_RECORDS", input: {} } },
+      { label: "Run a concurrent program after loading (object request:APP.PROGRAM)", value: { arguments: [], description: "", poll_interval_seconds: 10, timeout_seconds: 3600, warning_policy: "fail" } },
+    ],
+  },
   sftp: {
     source: [{ label: "Several files by pattern", value: { format: "csv" } }],
     target: [{ label: "Atomic publish (default)", value: { atomic: true, mode: "overwrite" } }],
@@ -282,7 +300,7 @@ export const OPTION_EXAMPLES: Record<string, Partial<Record<"source" | "target",
 
 /** Setting / secret names per connector type, offered as suggestions on the Connections page. */
 export const CONNECTION_HINTS: Record<string, { settings: string[]; secrets: string[] }> = {
-  csv: { settings: ["base_dir"], secrets: [] }, json: { settings: ["base_dir"], secrets: [] }, excel: { settings: ["base_dir"], secrets: [] },
+  csv: { settings: ["base_dir"], secrets: [] }, json: { settings: ["base_dir"], secrets: [] }, excel: { settings: ["base_dir"], secrets: [] }, xml: { settings: ["base_dir"], secrets: [] },
   database: { settings: ["url", "username"], secrets: ["password"] },
   rest: { settings: ["base_url", "auth_type", "username", "api_key_in", "api_key_name", "token_url", "client_id", "scope", "timeout_seconds", "rate_limit_per_second", "max_retries", "test_path", "verify_tls", "ca_bundle", "follow_redirects"],
     secrets: ["token", "password", "api_key", "client_secret"] },
@@ -290,6 +308,8 @@ export const CONNECTION_HINTS: Record<string, { settings: string[]; secrets: str
     secrets: ["password", "token", "wss_password", "api_key", "client_secret"] },
   fusion: { settings: ["base_url", "api_version", "auth_type", "username", "token_url", "client_id", "scope", "catalog_version", "catalog_overrides", "test_path", "timeout_seconds", "max_retries", "error_detail"],
     secrets: ["password", "token", "client_secret"] },
+  ebs: { settings: ["base_url", "auth_type", "username", "token_url", "client_id", "scope", "responsibility", "resp_application", "security_group", "nls_language", "org_id", "request_service", "catalog_version", "catalog_overrides", "test_path", "timeout_seconds", "max_retries", "ca_bundle"],
+    secrets: ["password", "token", "client_secret", "api_key"] },
   sftp: { settings: ["host", "port", "username", "base_dir", "host_key_sha256", "host_key", "timeout_seconds", "max_bytes"], secrets: ["password", "private_key", "passphrase"] },
 };
 

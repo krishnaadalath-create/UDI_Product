@@ -19,7 +19,21 @@ def main(argv=None) -> int:
     r = sub.add_parser("run")
     r.add_argument("--config", default="agent.json")
     sub.add_parser("keygen-server")
+    l = sub.add_parser("runs"); l.add_argument("--config", default="agent.json")
+    x = sub.add_parser("errors"); x.add_argument("run_id"); x.add_argument("--config", default="agent.json")
     a = ap.parse_args(argv)
+    if a.cmd in ("runs", "errors"):  # local view of executions this agent ran: the ONLY place rejected records and their details exist
+        from udi.agent.execution import RunManager, local_errors, local_runs
+        class _Rt:  # RunManager only needs the config to find its files
+            cfg = json.load(open(a.config, encoding="utf-8"))
+        path = RunManager(_Rt()).db_path  # type: ignore[arg-type]
+        if a.cmd == "runs":
+            for r in local_runs(path):
+                print(f"{r['id']}  {r['status']:<16} {r['flow']} v{r['version']} ({r['environment']})  {r['started']}")
+        else:
+            for e in local_errors(path, a.run_id):
+                print(json.dumps({k: e[k] for k in ("target_id", "node_id", "record_key", "field", "code", "severity", "message", "payload")}, default=str))
+        return 0
     if a.cmd == "keygen-server":
         priv, pub = P.generate_keypair()
         print(f"UDI_AGENT_SIGNING_KEY={priv}\n# public key (agents pin this at enrolment): {pub}")

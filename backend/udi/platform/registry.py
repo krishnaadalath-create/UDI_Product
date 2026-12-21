@@ -9,18 +9,21 @@ from udi.agent.remote import RemoteConnector
 from udi.connectors.csv_connector import CsvConnector
 from udi.connectors.db_connector import DatabaseConnector
 from udi.connectors.excel_connector import ExcelConnector
+from udi.connectors.ebs import EbsConnector
 from udi.connectors.fusion import FusionConnector
 from udi.connectors.json_connector import JsonConnector
+from udi.connectors.managed_files_connector import ManagedFilesConnector
 from udi.connectors.rest_connector import RestConnector
 from udi.connectors.sftp_connector import SftpConnector
 from udi.connectors.soap_connector import SoapConnector
+from udi.connectors.xml_connector import XmlConnector
 from udi.platform import models as m
 from udi.platform.security import SecretsProvider
 from udi.sdk import ConnectionConfig, ConnectorRegistry
 
 CONNECTOR_TYPES = {"csv": CsvConnector, "json": JsonConnector, "excel": ExcelConnector, "database": DatabaseConnector,
-                   "rest": RestConnector, "soap": SoapConnector, "sftp": SftpConnector, "fusion": FusionConnector,
-                   "remote": RemoteConnector}
+                   "rest": RestConnector, "soap": SoapConnector, "sftp": SftpConnector, "fusion": FusionConnector, "ebs": EbsConnector,
+                   "xml": XmlConnector, "managed_files": ManagedFilesConnector, "remote": RemoteConnector}
 
 
 def build_registry(db: Session, org_id: str, env: m.Environment | None, secrets: SecretsProvider,
@@ -43,6 +46,7 @@ def build_registry(db: Session, org_id: str, env: m.Environment | None, secrets:
                 if with_secrets and cfg.secret_ref:
                     cfg_settings.update(secrets.get(cfg.secret_ref))
         cfg_settings = {k: v for k, v in cfg_settings.items() if not str(k).startswith("_")}  # reserved namespace: server-injected only
+        cfg_settings["_env_id"] = env.id if env else ""  # managed files are scoped to an environment (server-injected, never user-settable)
         cfg_settings["_org_id"] = org_id  # tenant scope for connectors that keep per-organisation state (never user-settable)
         reg.register_connection(c.code, ConnectionConfig(connector_type=c.connector_type, settings=cfg_settings))
     return reg

@@ -13,7 +13,7 @@ with open(data / "dept.csv", "w", newline="") as f:
     w = csv.writer(f); w.writerow(["dept_id", "dept_name"]); w.writerows([[10, "Eng"], [20, "Ops"]])
 import cryptography.fernet as F
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'pv.db').as_posix()}", "UDI_JWT_SECRET": "pv-secret-" * 5,
-       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-admin-password-1", "UDI_API_URL": "http://127.0.0.1:8011"}
+       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1", "UDI_API_URL": "http://127.0.0.1:8011"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head"); sh("udi.platform.bootstrap", "acme", "Acme", "admin@acme.com")
 procs = []
@@ -27,10 +27,10 @@ try:
             if httpx.get("http://127.0.0.1:8011/healthz").status_code == 200 and httpx.get("http://localhost:5173/").status_code == 200: break
         except Exception: time.sleep(0.5)
     c = httpx.Client(base_url="http://127.0.0.1:8011/api/v1", timeout=30)
-    c.headers["Authorization"] = "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-admin-password-1"}).json()["access_token"]
+    c.headers["Authorization"] = "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-zebra-orbit-pass-1"}).json()["access_token"]
     c.post("/connections", json={"code": "files", "name": "Files", "connector_type": "csv"})
     c.put("/connections/files/environments/DEV", json={"settings": {"base_dir": str(data)}})
-    for email, role, pw in (("designer@acme.com", "Designer", "designer-password-1"), ("viewer@acme.com", "Viewer", "viewer-password-1")):
+    for email, role, pw in (("designer@acme.com", "Designer", "granite-willow-pass-7"), ("viewer@acme.com", "Viewer", "quartz-meadow-pass-9")):
         uid = c.post("/users", json={"email": email, "password": pw}).json()["id"]
         assert c.post(f"/users/{uid}/roles", json={"role": role, "environment": "DEV"}).status_code == 201
     pos = {"emp": (40, 40), "dept": (40, 260), "j": (300, 140), "m": (560, 40), "v": (560, 240), "t_hdr": (820, 40), "t_sal": (820, 240)}

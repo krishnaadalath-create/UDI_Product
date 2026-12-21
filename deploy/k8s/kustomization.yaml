@@ -1,0 +1,9 @@
+# kubectl apply -k deploy/k8s     (after creating the Secret `udi-secrets`, and running job-migrate.yaml: see docs/DEPLOYMENT.md)
+# Set your images here instead of editing the manifests:   kustomize edit set image udi-backend=registry.example.com/udi-backend:1.0.0 udi-web=registry.example.com/udi-web:1.0.0
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: udi
+resources: [namespace.yaml, configmap.yaml, api.yaml, worker.yaml, scheduler.yaml, notifier.yaml, web.yaml, services.yaml, ingress.yaml, autoscaling.yaml, networkpolicy.yaml]
+images:
+  - { name: udi-backend, newName: udi-backend, newTag: latest }
+  - { name: udi-web, newName: udi-web, newTag: latest }

@@ -1,0 +1,103 @@
+# UNTESTED AS A WORKFLOW: it was written here but could not be executed (no GitHub runner or Docker in the authoring environment). Each STEP's command was run locally where
+# possible (the test suites, the frontend build, the security scan, the smoke script against a hand-started stack); the Docker/compose/Postgres jobs have never run anywhere.
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.15", allow-prereleases: true, cache: pip, cache-dependency-path: "backend/requirements*.txt" }   # 3.15 is the version the suite was run on
+      - run: pip install -r requirements-dev.txt -c requirements.lock
+      - run: python -m pyflakes udi | grep -v "imported but unused" || true
+      - run: python -m pytest -q -p no:cacheprovider
+        # one test (the symlink escape test of the local artifact store) skips without a privilege on Windows; on Linux it should run
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "26", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.15", allow-prereleases: true }
+      - uses: actions/setup-node@v4
+        with: { node-version: "26", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: pip install -r backend/requirements-dev.txt -c backend/requirements.lock
+      - run: cd frontend && npm ci
+      - run: python scripts/security_scan.py     # pip-audit + npm audit + bandit: fails on findings. Advisory data changes daily, so this can go red without a code change.
+
+  postgres:
+    # The application has only ever been run on SQLite. This job is the first signal on PostgreSQL: migrations up/down/up, model drift check, bootstrap, then the smoke test
+    # against a real API + worker on Postgres. (The unit-test suite itself still uses SQLite.)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: udi, POSTGRES_PASSWORD: udi, POSTGRES_DB: udi }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U udi" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      UDI_DATABASE_URL: postgresql+psycopg://udi:udi@localhost:5432/udi
+      UDI_JWT_SECRET: ci-jwt-secret-0123456789-abcdefghijklmnopqrstuvwxyz
+      UDI_ARTIFACT_DIR: /tmp/udi-artifacts
+      UDI_LICENCE_ENFORCEMENT: "off"
+      UDI_LOGIN_ATTEMPTS_PER_MINUTE: "100"
+      UDI_ADMIN_PASSWORD: ci-Violet-Harbor-Lantern-77
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.15", allow-prereleases: true, cache: pip, cache-dependency-path: backend/requirements.txt }
+      - run: pip install -r requirements.txt -c requirements.lock httpx
+      - run: mkdir -p /tmp/udi-artifacts /tmp/udi-out
+      - run: alembic upgrade head && alembic downgrade base && alembic upgrade head && alembic check
+      - run: python -m udi.platform.bootstrap --seed-only && python -m udi.platform.bootstrap acme Acme owner@example.com
+      - name: smoke test on PostgreSQL (api + worker, SQL queue)
+        run: |
+          export UDI_SECRETS_KEY="$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')"
+          python -m uvicorn udi.api.main:app --port 8000 --log-level warning > /tmp/api.log 2>&1 &
+          python -m udi.worker > /tmp/worker.log 2>&1 &
+          python ../scripts/smoke.py --base http://127.0.0.1:8000 --email owner@example.com --password "$UDI_ADMIN_PASSWORD" --out-dir /tmp/udi-out
+      - if: failure()
+        run: tail -n 60 /tmp/api.log /tmp/worker.log
+
+  compose-smoke:
+    # Builds both images and starts the whole Compose stack (postgres, redis, migrate, api, worker, scheduler, notifier, nginx web tier), then runs scripts/smoke.py through nginx.
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install httpx
+      - run: docker compose config -q   # syntax / interpolation check (fails on a missing required variable, which is why compose_smoke.sh writes a .env first)
+        env: { POSTGRES_PASSWORD: x, UDI_JWT_SECRET: x, UDI_SECRETS_KEY: x, UDI_ADMIN_EMAIL: x }
+      - run: bash scripts/compose_smoke.sh
+
+  kubernetes-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: render and validate the manifests offline
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+          kubectl kustomize deploy/k8s | ./kubeconform -strict -summary -ignore-missing-schemas
+          ./kubeconform -strict -summary -ignore-missing-schemas deploy/k8s/job-migrate.yaml

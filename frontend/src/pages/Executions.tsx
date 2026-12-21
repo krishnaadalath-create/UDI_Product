@@ -15,10 +15,10 @@ export function ExecutionsPage() {
       <div className="row"><h1>Executions</h1><div className="grow" /><button onClick={reload}>Refresh</button></div>
       <ErrorBanner error={error} />
       {loading && !data ? <p>Loading…</p> : !data?.items.length ? <Empty title="No executions yet">Run a deployed integration from its designer.</Empty> : (
-        <table><thead><tr><th>Started</th><th>Integration</th><th>Version</th><th>Environment</th><th>Status</th><th>Finished</th></tr></thead>
+        <table><thead><tr><th>Started</th><th>Integration</th><th>Version</th><th>Environment</th><th>Runs on</th><th>Status</th><th>Finished</th></tr></thead>
           <tbody>{data.items.map((x) => (
             <tr key={x.id}><td><Link to={`/executions/${x.id}`}>{fmtTime(x.started_at)}</Link></td><td>{x.flow}</td><td>v{x.version}</td>
-              <td>{x.environment}</td><td><StatusBadge status={x.status} /></td><td>{fmtTime(x.finished_at)}</td></tr>))}</tbody></table>)}
+              <td>{x.environment}</td><td>{x.agent ? <span title="the engine ran inside your network">agent {x.agent}</span> : <span className="muted">UDI workers</span>}</td><td><StatusBadge status={x.status} /></td><td>{fmtTime(x.finished_at)}</td></tr>))}</tbody></table>)}
     </div>
   );
 }
@@ -27,7 +27,7 @@ export function ExecutionDetailPage() {
   const { id } = useParams();
   const { can } = useAuth();
   const run = useLoad(() => api<ExecutionDetail>(`/executions/${id}`), [id]);
-  const errs = useLoad(() => api<{ items: RecordError[]; payload_masked: boolean }>(`/executions/${id}/errors`), [id]);
+  const errs = useLoad(() => api<{ items: RecordError[]; payload_masked: boolean; on_agent?: boolean }>(`/executions/${id}/errors`), [id]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
@@ -54,6 +54,7 @@ export function ExecutionDetailPage() {
       {run.loading && !d ? <p>Loading…</p> : d && (<>
         <div className="row">
           <h1>{d.flow} <small>v{d.version}</small></h1><StatusBadge status={d.status} /><span className="badge neutral">{d.environment}</span>
+          {d.agent && <span className="badge run" data-testid="on-agent" title="the engine ran inside your network">ran on agent {d.agent.name}</span>}
           {live && <span className="muted small" aria-live="polite">{written.toLocaleString()} records written · updating…</span>}
           <div className="grow" />
           {canControl && (<>
@@ -80,7 +81,8 @@ export function ExecutionDetailPage() {
         <FusionPanel runId={d.id} canDownload={can("execution.view_payload", d.environment)} live={live} />
         <h2>Record errors</h2>
         {errs.error && <ErrorBanner error={errs.error} />}
-        {errs.data?.payload_masked && <p className="muted small">Record values are masked for your role.</p>}
+        {errs.data?.payload_masked && !errs.data?.on_agent && <p className="muted small">Record values are masked for your role.</p>}
+        {errs.data?.on_agent && <p className="muted small" data-testid="agent-errors-note">This execution ran on a Secure Agent. UDI keeps only the number of rejected records per step; the records themselves and their details stay on the agent.</p>}
         {!errs.data?.items.length ? <Empty title="No record errors" /> : (
           <table><thead><tr><th>Target</th><th>Node</th><th>Record</th><th>Field</th><th>Severity</th><th>Code</th><th>Message</th><th /></tr></thead>
             <tbody>{errs.data.items.map((e, i) => (<Fragment key={i}>

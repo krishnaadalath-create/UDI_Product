@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: notifier, namespace: udi, labels: { app.kubernetes.io/name: notifier, app.kubernetes.io/part-of: udi } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app.kubernetes.io/name: notifier } }
+  template:
+    metadata: { labels: { app.kubernetes.io/name: notifier, app.kubernetes.io/part-of: udi } }
+    spec:
+      automountServiceAccountToken: false
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 1Gi } }]
+      containers:
+        - name: notifier
+          image: udi-backend:latest
+          command: [python, -m, udi.notifier]
+          envFrom:
+            - configMapRef: { name: udi-config }
+            - secretRef: { name: udi-secrets }
+          resources: { requests: { cpu: 100m, memory: 192Mi }, limits: { memory: 512Mi } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }

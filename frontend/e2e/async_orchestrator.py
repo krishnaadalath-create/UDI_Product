@@ -10,7 +10,7 @@ with open(data / "big.csv", "w", newline="") as f:
     w = csv.writer(f); w.writerow(["id", "val"]); [w.writerow([i, f"v{i}"]) for i in range(1, 300001)]
 import cryptography.fernet as F
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'ui.db').as_posix()}", "UDI_JWT_SECRET": "ui-secret-" * 5,
-       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-admin-password-1",
+       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1",
        "UDI_POLL_SECONDS": "0.3", "UDI_API_URL": "http://127.0.0.1:8010"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head"); sh("udi.platform.bootstrap", "acme", "Acme", "admin@acme.com")
@@ -26,7 +26,7 @@ try:
             if httpx.get("http://127.0.0.1:8010/healthz").status_code == 200 and httpx.get("http://localhost:5173/").status_code == 200: break
         except Exception: time.sleep(0.5)
     c = httpx.Client(base_url="http://127.0.0.1:8010/api/v1", timeout=30)
-    c.headers["Authorization"] = "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-admin-password-1"}).json()["access_token"]
+    c.headers["Authorization"] = "Bearer " + c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-zebra-orbit-pass-1"}).json()["access_token"]
     c.post("/connections", json={"code": "files", "name": "f", "connector_type": "csv"})
     c.put("/connections/files/environments/DEV", json={"settings": {"base_dir": str(data)}})
     flow = {"chunk_size": 1000, "nodes": [

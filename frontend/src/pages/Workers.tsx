@@ -1,5 +1,35 @@
-import { api, type WorkersInfo } from "../api";
+import { useState } from "react";
+import { api, type StorageCheck, type StorageInfo, type WorkersInfo } from "../api";
 import { Empty, ErrorBanner, useLoad, usePoll } from "../components/ui";
+
+function StorageCard() {
+  const info = useLoad(() => api<StorageInfo>("/system/storage"), []);
+  const [res, setRes] = useState<StorageCheck | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function run() {
+    setBusy(true); setErr(null); setRes(null);
+    try { setRes(await api<StorageCheck>("/system/storage/check", { method: "POST" })); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  const d = info.data;
+  return (
+    <section className="card" aria-label="Artifact storage" data-testid="storage-card">
+      <div className="row"><h2>Artifact storage</h2><div className="grow" /><button onClick={run} disabled={busy || !d}>{busy ? "Checking…" : "Run storage check"}</button></div>
+      <ErrorBanner error={info.error ?? err} />
+      {d && (<table className="small"><tbody>
+        <tr><th>Backend</th><td data-testid="storage-backend">{d.backend === "s3" ? "S3-compatible object store" : "Local directory"}</td></tr>
+        {d.backend === "s3" ? (<>
+          <tr><th>Bucket</th><td className="mono">{d.bucket}{d.prefix ? ` / ${d.prefix}` : ""}</td></tr>
+          <tr><th>Endpoint</th><td className="mono">{d.endpoint} ({d.region}){d.tls === false && <span className="badge warn" style={{ marginLeft: 6 }}>no TLS</span>}</td></tr>
+        </>) : <tr><th>Directory</th><td className="mono">{d.directory}</td></tr>}
+        <tr><th>Encryption at rest</th><td>{d.encryption}</td></tr>
+        {d.shared_volume_required_for_multiple_nodes && <tr><th>Note</th><td>With more than one server this directory must be a shared volume, or use an object store.</td></tr>}
+      </tbody></table>)}
+      {res && (<div className={`banner ${res.ok ? "ok" : "bad"}`} role="status" data-testid="storage-result">
+        {res.ok ? `Storage is healthy (${res.latency_ms} ms): ${res.steps.join(", ")}.` : `Storage check failed after: ${res.steps.join(", ") || "nothing"}. ${res.error ?? ""}`}</div>)}
+    </section>
+  );
+}
 
 export function WorkersPage() {
   const { data, error, loading, reload } = useLoad(() => api<WorkersInfo>("/system/workers"), []);
@@ -8,6 +38,7 @@ export function WorkersPage() {
     <div className="page">
       <div className="row"><h1>Workers &amp; queue</h1><div className="grow" /><button onClick={reload}>Refresh</button></div>
       <ErrorBanner error={error} />
+      <StorageCard />
       {loading && !data ? <p>Loading…</p> : data && (<>
         <div className="row">
           <div className="card stat"><div className="muted small">Waiting in queue</div><strong>{data.queue.ready}</strong></div>

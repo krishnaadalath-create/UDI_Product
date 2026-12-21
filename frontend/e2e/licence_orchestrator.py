@@ -8,7 +8,7 @@ import cryptography.fernet as F
 work = SP / "lic"; work.mkdir(exist_ok=True)
 for sub in ("vendor", "attacker"): shutil.rmtree(work / sub, ignore_errors=True)
 for f in list(work.glob("l.db*")) + list(work.glob("*.key")) + list(work.glob("*.txt")): f.unlink()
-PW = "mp-admin-password-1"
+PW = "mp-zebra-orbit-pass-1"
 def cli(*a):
     r = subprocess.run([sys.executable, "-m", "udi.licensing", *a], cwd=BACKEND, capture_output=True, text=True); assert r.returncode == 0, r.stderr; return r.stdout
 cli("keygen", "--out", str(work / "vendor")); cli("keygen", "--out", str(work / "attacker"))

@@ -38,7 +38,7 @@ export function UsersPage() {
           <tbody>{users.data.items.map((u) => (
             <tr key={u.id}>
               <td>{u.display_name || u.email}{u.display_name && <><br /><span className="muted small">{u.email}</span></>}{u.me && <span className="badge neutral"> you</span>}</td>
-              <td>{u.is_active ? <StatusBadge status="ACTIVE" /> : <span className="badge bad">DISABLED</span>}</td>
+              <td>{u.is_active ? <StatusBadge status="ACTIVE" /> : <span className="badge bad">DISABLED</span>}{u.locked && <span className="badge warn" style={{ marginLeft: 6 }}>LOCKED</span>}</td>
               <td>{u.roles.length ? u.roles.map((r) => (
                 <span key={r.assignment_id} className="badge neutral" style={{ marginRight: 6 }}>{r.role}{r.environment ? ` · ${r.environment}` : " · all environments"}</span>)) : <span className="muted small">no access</span>}</td>
               <td><button onClick={() => setSel(sel === u.id ? null : u.id)} aria-expanded={sel === u.id}>Manage</button></td></tr>))}</tbody></table>)}
@@ -61,6 +61,11 @@ export function UsersPage() {
               : <button onClick={() => run(() => api(`/users/${cur.id}/activate`, { method: "POST" }), "User enabled.")}>Enable</button>}
           </div>
           <ResetPassword user={cur} run={run} />
+          <div className="row">
+            {cur.locked && <button onClick={() => run(() => api(`/users/${cur.id}/unlock`, { method: "POST" }), `${cur.email} unlocked.`)}>Unlock account</button>}
+            <span className="small muted">{cur.active_sessions} active session{cur.active_sessions === 1 ? "" : "s"}</span>
+            {cur.active_sessions > 0 && !cur.me && <button className="danger-outline" onClick={() => { if (window.confirm(`Sign ${cur.email} out everywhere?`)) run(() => api(`/users/${cur.id}/sessions/revoke`, { method: "POST" }), "Sessions ended."); }}>Sign out everywhere</button>}
+          </div>
         </section>)}
     </div>
   );

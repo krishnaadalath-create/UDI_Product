@@ -175,3 +175,25 @@ def test_failed_run_without_its_own_error_shows_the_target_error(ctx):
         c.execute(text("update execution_target_runs set error=:e where run_id=:r"), dict(e="E" * 300, r=made["f"]))
     f = ctx.client.get(f"{V1}/dashboard", headers=admin).json()["runs"]["recent_failures"][0]
     assert f["error"] == "E" * 200
+
+
+# ---------------------------------------------------------------- short cache of the expensive run statistics (opt-in)
+def test_dashboard_run_statistics_can_be_cached_briefly_and_never_leak_between_scopes(ctx):  # noqa: F811
+    from fastapi.testclient import TestClient
+    from udi.api.app import Settings, create_app
+    client = TestClient(create_app(Settings(database_url=ctx.url, jwt_secret="x" * 40, secrets=ctx.secrets, login_attempts_per_minute=500, inline_worker=True, dashboard_cache_seconds=60)))
+    admin = login(ctx)
+    H = {"Authorization": admin["Authorization"]} if isinstance(admin, dict) else admin
+    first = client.get(f"{V1}/dashboard?hours=24", headers=H).json()
+    store = Store(ctx.eng, create_tables=False)
+    org = ctx.eng.connect().execute(text("select org_id from users where email='admin@acme.com'")).scalar()  # the admin's own organisation (the fixture has two)
+    store.create_run("late", 1, "{}", ["t"], environment_code="DEV", org_id=org, status="SUCCEEDED")
+    again = client.get(f"{V1}/dashboard?hours=24", headers=H).json()
+    assert again["runs"]["total"] == first["runs"]["total"]  # within the TTL the run statistics are reused (stale by design, bounded by the setting)
+    assert again["until"] == first["until"]
+    fresh = TestClient(create_app(Settings(database_url=ctx.url, jwt_secret="x" * 40, secrets=ctx.secrets, login_attempts_per_minute=500, inline_worker=True)))  # default: no cache
+    f2 = fresh.get(f"{V1}/dashboard?hours=24", headers=H).json()
+    assert f2["runs"]["total"] == first["runs"]["total"] + 1
+    a = client.get(f"{V1}/dashboard?hours=24", headers=H).json()
+    a["runs"]["total"] = -1  # a caller mutating its copy must not corrupt the cache
+    assert client.get(f"{V1}/dashboard?hours=24", headers=H).json()["runs"]["total"] == first["runs"]["total"]

@@ -15,7 +15,7 @@ async function session(email, pw) {
   return page;
 }
 // ------------------------------------------------ designer
-const page = await session("designer@acme.com", "designer-password-1");
+const page = await session("designer@acme.com", "granite-willow-pass-7");
 await page.getByRole("tab", { name: "Preview" }).click();
 const panel = page.getByRole("tabpanel");
 const pick = (id) => panel.locator(".pv-controls select").first().selectOption({ label: new RegExp(`^${id} `) }.toString() ? undefined : undefined).catch(() => {});
@@ -69,7 +69,7 @@ step("offending node highlighted: " + (await page.locator('.react-flow__node[dat
 await page.screenshot({ path: `${SP}/9-preview-invalid.png` });
 
 // ------------------------------------------------ viewer: no preview
-const v = await session("viewer@acme.com", "viewer-password-1");
+const v = await session("viewer@acme.com", "quartz-meadow-pass-9");
 step("viewer sees Preview tab: " + (await v.getByRole("tab", { name: "Preview" }).count() > 0));
 await v.locator('.react-flow__node[data-id="j"]').click();
 step("viewer sees Preview button: " + (await v.getByRole("button", { name: /Preview/ }).count() > 0));

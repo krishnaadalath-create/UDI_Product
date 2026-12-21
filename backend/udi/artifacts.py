@@ -10,6 +10,7 @@ import hashlib
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -51,10 +52,30 @@ class LocalArtifactStore:
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _p(self, path: str) -> Path:
-        p = (self.root / clean_path(path)).resolve()
-        if self.root not in p.parents:
+        """Absolute path inside the root. The PARENT directory is resolved (so a symlinked directory cannot lead outside) and a symlinked
+        final component is refused; the file itself is never resolved, because resolving a file another writer is replacing at that
+        instant can transiently give a different answer on Windows."""
+        target = self.root / clean_path(path)
+        parent = target.parent.resolve()
+        if parent != self.root and self.root not in parent.parents:
+            raise ArtifactError("path escapes the artifact root")
+        p = parent / target.name
+        if p.is_symlink():
             raise ArtifactError("path escapes the artifact root")
         return p
+
+    @staticmethod
+    def _replace(tmp: str, dst: Path) -> None:
+        """os.replace, tolerant of Windows: replacing a file that another writer is replacing at that instant raises PermissionError
+        (POSIX never does). Two writers of the same artifact are legitimate (a retried worker), so retry briefly; the last writer wins."""
+        for attempt in range(40):
+            try:
+                os.replace(tmp, dst)
+                return
+            except PermissionError:
+                if os.name != "nt" or attempt == 39:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
 
     def put(self, path: str, data: bytes) -> ArtifactInfo:
         p = self._p(path)
@@ -65,7 +86,13 @@ class LocalArtifactStore:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, p)  # atomic: readers see the old file or the whole new one
+            self._replace(tmp, p)  # atomic: readers see the old file or the whole new one
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise ArtifactError(f"artifact could not be written: {path} ({type(e).__name__})") from e
         except BaseException:
             try:
                 os.unlink(tmp)
@@ -102,6 +129,58 @@ class LocalArtifactStore:
                 out.append(ArtifactInfo(f.relative_to(self.root).as_posix(), f.stat().st_size, f.stat().st_mtime))
         return out
 
+    def put_file(self, path: str, src: str, sha256: str | None = None) -> ArtifactInfo:
+        """Store a file from disk WITHOUT loading it into memory (uploads of any size). Atomic like put()."""
+        import shutil
+        p = self._p(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".tmp-")
+        os.close(fd)
+        try:
+            shutil.copyfile(src, tmp)
+            self._replace(tmp, p)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise ArtifactError(f"artifact could not be written: {path} ({type(e).__name__})") from e
+        return ArtifactInfo(clean_path(path), p.stat().st_size, p.stat().st_mtime)
+
+    def get_file(self, path: str, dest: str, verify_sha256: str | None = None) -> None:
+        """Copy an artifact to `dest` without loading it into memory; optionally verify its SHA-256 while copying."""
+        p = self._p(path)
+        if not p.is_file():
+            raise ArtifactError(f"artifact not found: {path}")
+        h = hashlib.sha256()
+        try:
+            with open(p, "rb") as f, open(dest, "wb") as out:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+                    out.write(block)
+        except OSError as e:
+            raise ArtifactError(f"artifact not readable: {path}") from e
+        if verify_sha256 and h.hexdigest() != verify_sha256:
+            raise ArtifactError(f"artifact failed its integrity check: {path}")
+
+    def describe(self) -> dict:
+        return {"backend": "local", "directory": str(self.root), "encryption": "none (protect the directory with disk encryption and permissions)",
+                "shared_volume_required_for_multiple_nodes": True}
+
+    def check(self) -> dict:
+        """Same probe as the object store: write, read back, delete one small file."""
+        import time
+        t0 = time.time()
+        probe = f"_udi_probe/{int(t0 * 1000)}-{os.getpid()}.txt"
+        steps: list[str] = []
+        try:
+            self.put(probe, b"udi-probe"); steps.append("write ok")
+            ok = self.get(probe) == b"udi-probe"; steps.append("read-back ok" if ok else "read-back MISMATCH")
+            self.delete(probe); steps.append("delete ok")
+            return {"ok": ok, "steps": steps, "latency_ms": int((time.time() - t0) * 1000)}
+        except (ArtifactError, OSError) as e:
+            return {"ok": False, "steps": steps, "error": str(e)[:200], "latency_ms": int((time.time() - t0) * 1000)}
+
     def delete_prefix(self, prefix: str) -> None:
         import shutil
         base = self._p(prefix)
@@ -122,10 +201,40 @@ def get_store() -> ArtifactStore:
     if _override is not None:
         return _override
     if _default is None:
-        _default = LocalArtifactStore(os.environ.get("UDI_ARTIFACT_DIR", "artifacts"))
+        _default = build_store(os.environ)
     return _default
+
+
+def build_store(env=os.environ) -> ArtifactStore:
+    """UDI_ARTIFACT_BACKEND=local (default; UDI_ARTIFACT_DIR) or s3 (UDI_S3_* settings, see udi/object_store.py)."""
+    backend = env.get("UDI_ARTIFACT_BACKEND", "local").lower()
+    if backend == "local":
+        return LocalArtifactStore(env.get("UDI_ARTIFACT_DIR", "artifacts"))
+    if backend == "s3":
+        from udi.object_store import S3ArtifactStore, S3Settings
+        try:
+            st = S3Settings.from_env(env)
+        except ValueError as e:
+            raise ArtifactError(f"invalid object-store configuration: {e}") from e
+        return S3ArtifactStore(st, access_key=env.get("UDI_S3_ACCESS_KEY_ID"), secret_key=env.get("UDI_S3_SECRET_ACCESS_KEY"),
+                               session_token=env.get("UDI_S3_SESSION_TOKEN"))
+    raise ArtifactError(f"unknown UDI_ARTIFACT_BACKEND '{backend}' (use local or s3)")
 
 
 def set_store_for_tests(s: ArtifactStore | None) -> None:
     global _override
     _override = s
+
+
+if __name__ == "__main__":  # python -m udi.artifacts check : verify the configured backend end to end (exit 0 = healthy)
+    import json
+    import sys
+    if sys.argv[1:] != ["check"]:
+        sys.exit("usage: python -m udi.artifacts check")
+    try:
+        st = build_store()
+        res = {**getattr(st, "describe", lambda: {})(), **getattr(st, "check", lambda: {"ok": False, "error": "no probe available"})()}
+    except ArtifactError as e:
+        res = {"ok": False, "error": str(e)}
+    print(json.dumps(res, indent=2))
+    sys.exit(0 if res.get("ok") else 1)

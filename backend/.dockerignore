@@ -1,0 +1,10 @@
+**/__pycache__
+**/*.pyc
+.pytest_cache
+tests
+e2e
+artifacts
+*.db
+*.db-*
+requirements-dev.txt
+.env

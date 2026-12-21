@@ -5,8 +5,8 @@ import json
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import (Column, DateTime, Integer, MetaData, String, Table, Text, create_engine, func,
-                        select, update, insert)
+from sqlalchemy import (Index, Column, DateTime, Integer, MetaData, String, Table, Text, create_engine, func,
+                        select, update, insert, delete)
 
 md = MetaData()
 runs = Table("execution_runs", md,
@@ -14,7 +14,10 @@ runs = Table("execution_runs", md,
              Column("flow_json", Text), Column("status", String), Column("started_at", DateTime),
              Column("finished_at", DateTime), Column("environment_code", String), Column("flow_version_id", String),
              Column("triggered_by", String), Column("org_id", String, index=True),
-             Column("control", String), Column("error", Text))
+             Column("control", String), Column("error", Text),
+             # Whole-execution-on-agent: which Secure Agent runs this execution (NULL = a control-plane worker) and when it last reported.
+             Column("agent_id", String), Column("last_report_at", DateTime),
+             Index("ix_execution_runs_org_started", "org_id", "started_at"))  # "newest runs of this organisation" without sorting all of them
 target_runs = Table("execution_target_runs", md,
                     Column("run_id", String, primary_key=True), Column("target_id", String, primary_key=True),
                     Column("status", String), Column("records_written", Integer, default=0),
@@ -46,13 +49,13 @@ class Store:
     def create_run(self, flow_code: str, version: int, flow_json: str, target_ids: list[str],
                    environment_code: str | None = None, flow_version_id: str | None = None,
                    triggered_by: str | None = None, org_id: str | None = None,
-                   status: str = "RUNNING") -> str:
-        rid = str(uuid.uuid4())
+                   status: str = "RUNNING", run_id: str | None = None, agent_id: str | None = None) -> str:
+        rid = run_id or str(uuid.uuid4())  # an agent creates its local copy under the control plane's run id
         with self.engine.begin() as c:
             c.execute(insert(runs).values(id=rid, flow_code=flow_code, flow_version=version,
                                           flow_json=flow_json, status=status, started_at=_now(),
                                           environment_code=environment_code, flow_version_id=flow_version_id,
-                                          triggered_by=triggered_by, org_id=org_id))
+                                          triggered_by=triggered_by, org_id=org_id, agent_id=agent_id))
             for t in target_ids:
                 c.execute(insert(target_runs).values(run_id=rid, target_id=t, status="PENDING", attempts=0,
                                                      records_written=0, records_failed=0))
@@ -65,8 +68,9 @@ class Store:
 
     def list_runs(self, org_id: str, limit: int = 100) -> list[dict]:
         with self.engine.begin() as c:
-            rows = c.execute(select(runs).where(runs.c.org_id == org_id)
-                             .order_by(runs.c.started_at.desc()).limit(limit)).mappings().all()
+            # never `select(runs)`: that drags every run's whole flow definition (flow_json) into a list page
+            rows = c.execute(select(runs.c.id, runs.c.flow_code, runs.c.flow_version, runs.c.status, runs.c.environment_code, runs.c.started_at, runs.c.finished_at,
+                                    runs.c.agent_id).where(runs.c.org_id == org_id).order_by(runs.c.started_at.desc()).limit(limit)).mappings().all()
         return [dict(r) for r in rows]
 
     def runs_since(self, org_id: str, since: datetime, env_codes: list[str], cap: int = 5000) -> tuple[list[dict], bool]:
@@ -135,6 +139,8 @@ class Store:
 
     def set_run_status(self, run_id: str, status: str, error: str | None = None) -> None:
         vals = dict(status=status, finished_at=None if status in ("RUNNING", "QUEUED", "PAUSED") else _now())
+        if status == "QUEUED":
+            vals["last_report_at"] = None  # (re)queued: not handed to an agent yet, so agent-silence rules must not apply
         if error is not None:
             vals["error"] = error
         with self.engine.begin() as c:
@@ -174,6 +180,23 @@ class Store:
         with self.engine.begin() as c:
             c.execute(update(target_runs).where((target_runs.c.run_id == run_id) &
                                                 (target_runs.c.target_id == target_id)).values(**vals))
+
+    AGENT_KEY = "(on the agent)"
+
+    def replace_agent_error_summary(self, run_id: str, rows: list[dict]) -> None:
+        """Whole-execution-on-agent: the control plane keeps only COUNTS per (target, node, code). The records themselves, their keys, messages and
+        payloads stay on the agent. Re-reporting replaces the previous summary."""
+        with self.engine.begin() as c:
+            c.execute(delete(errors).where((errors.c.run_id == run_id) & (errors.c.record_key == self.AGENT_KEY)))
+            for r in rows:
+                c.execute(insert(errors).values(
+                    id=str(uuid.uuid4()), run_id=run_id, target_id=r["target"], node_id=r["node"], chunk_seq=0, record_key=self.AGENT_KEY, field=None,
+                    code=r["code"], severity=r["severity"], payload=None,
+                    message=f"{r['count']} record(s) rejected. The records and their details stay on the agent (python -m udi.agent errors {run_id})."))
+
+    def touch_report(self, run_id: str, when: datetime | None = None) -> None:
+        with self.engine.begin() as c:
+            c.execute(update(runs).where(runs.c.id == run_id).values(last_report_at=when or _now()))
 
     def bump_attempt(self, run_id: str, target_id: str) -> None:
         with self.engine.begin() as c:

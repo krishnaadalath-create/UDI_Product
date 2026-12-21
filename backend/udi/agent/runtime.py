@@ -90,6 +90,8 @@ class AgentRuntime:
         self._active = 0
         self._started = time.monotonic()
         self.key_lock = threading.Lock()
+        from udi.agent.execution import RunManager
+        self.runs = RunManager(self)  # whole-execution mode (disabled unless agent.json says allow_execution)
 
     # ------------------------------------------------------------------ transport
     def _post(self, path: str, obj: dict, timeout: float = 60.0) -> httpx.Response:
@@ -150,7 +152,7 @@ class AgentRuntime:
         info = {"version": AGENT_VERSION, "hostname": socket.gethostname(), "platform": platform.platform()[:100], "active_rpcs": self._active,
                 "sessions": len(self._sessions), "uptime_s": int(time.monotonic() - self._started),
                 "allowed_types": sorted(self.policy.allowed_types), "policy_digest": self.policy_digest(),
-                "allowed_hosts_count": len(self.policy.allowed_hosts), "allowed_dirs_count": len(self.policy.allowed_dirs)}
+                "allowed_hosts_count": len(self.policy.allowed_hosts), "allowed_dirs_count": len(self.policy.allowed_dirs), **self.runs.info()}
         r = self._post("/api/v1/agent/heartbeat", info)
         self._auth_failure(r)
         r.raise_for_status()
@@ -210,6 +212,10 @@ class AgentRuntime:
                 raise PolicyDenied("instruction has expired")
             self._remember(ins["id"])
             fields.update(op=ins["op"], ctype=ins["ctype"])
+            if ins["op"] == "run_flow":  # a WHOLE execution: its own consent switch, per-connection policy checks and local secret resolution live in RunManager
+                out = self.runs.accept(ins)
+                fields["outcome"] = "ok"
+                return {"ok": True, "result": out}
             settings = {k: v for k, v in (ins.get("settings") or {}).items() if not str(k).startswith("_")}
             fields["dest"] = self._dest_label(ins["ctype"], settings)
             self.policy.check(ins["ctype"], settings)  # LOCAL policy first: before secrets, before any connection

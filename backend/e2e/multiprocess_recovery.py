@@ -16,7 +16,7 @@ for f in data.glob("out.csv*"): f.unlink()
 
 import cryptography.fernet as F
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'mp.db').as_posix()}", "UDI_JWT_SECRET": "mp-secret-" * 5,
-       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-admin-password-1",
+       "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(), "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1",
        "UDI_LEASE_SECONDS": "6", "UDI_POLL_SECONDS": "0.3", "PYTHONUNBUFFERED": "1"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head")
@@ -33,7 +33,7 @@ try:
             if httpx.get("http://127.0.0.1:8010/healthz").status_code == 200: break
         except Exception: time.sleep(0.5)
     start("w1", "udi.worker"); start("w2", "udi.worker")
-    tok = c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-admin-password-1"}).json()["access_token"]
+    tok = c.post("/auth/login", json={"email": "admin@acme.com", "password": "mp-zebra-orbit-pass-1"}).json()["access_token"]
     c.headers["Authorization"] = "Bearer " + tok
     assert c.post("/connections", json={"code": "files", "name": "f", "connector_type": "csv"}).status_code == 201
     r = c.put("/connections/files/environments/DEV", json={"settings": {"base_dir": str(data)}, "secrets": {"api_note": "cross-process-secret"}})

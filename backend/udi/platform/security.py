@@ -29,9 +29,12 @@ def verify_password(pw: str, stored: str) -> bool:
         return False
 
 
-def make_token(secret: str, user_id: str, ttl_s: int) -> str:
+def make_token(secret: str, user_id: str, ttl_s: int, jti: str | None = None) -> str:
     now = int(time.time())
-    return jwt.encode({"sub": user_id, "iat": now, "exp": now + ttl_s}, secret, algorithm="HS256")
+    claims = {"sub": user_id, "iat": now, "exp": now + ttl_s}
+    if jti:
+        claims["jti"] = jti  # the session this token belongs to: revoking the session kills the token
+    return jwt.encode(claims, secret, algorithm="HS256")
 
 
 def read_claims(secret: str, token: str) -> dict | None:

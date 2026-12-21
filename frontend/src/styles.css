@@ -87,3 +87,7 @@ label.button:focus-within { outline: 2px solid #2f6fed; }
 .attention { padding-left: 18px; } .attention li { margin: 4px 0; }
 .warn-text { color: var(--warn); }
 .checks { list-style: none; padding-left: 0; } .checks li { margin: 3px 0; } tr.sel { background: #eef4ff; }
+
+.sso-buttons { display: grid; gap: 8px; margin-bottom: 12px; }
+a.button { display: block; text-align: center; padding: 8px 12px; border: 1px solid #c5cfdf; border-radius: 6px; background: #fff; color: inherit; text-decoration: none; }
+a.button:hover, a.button:focus-visible { background: #f0f4fc; outline: 2px solid #2f6fed; }

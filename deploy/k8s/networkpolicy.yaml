@@ -1,0 +1,11 @@
+# The API accepts connections only from the web tier. (The ingress talks to `web`, never to the API directly.) Needs a CNI that enforces NetworkPolicy.
+# Egress is NOT restricted here because workers must reach arbitrary customer systems; add egress rules for your environment (database, Redis, S3, DNS, your integrations).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: api-from-web-only, namespace: udi }
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: api } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/name: web } } }]
+      ports: [{ port: 8000 }]

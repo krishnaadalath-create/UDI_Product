@@ -1,0 +1,24 @@
+# Non-secret settings. Secrets are in the Secret `udi-secrets` (see secret.example.yaml; create it out of band, never commit real values).
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: udi-config, namespace: udi }
+data:
+  UDI_PUBLIC_URL: "https://udi.example.com"        # CHANGE: the address users type; used in links and single sign-on redirects
+  UDI_TRUST_PROXY: "1"                              # the ingress / web tier forwards the browser's Host
+  UDI_HSTS: "1"                                     # the site is https-only behind the ingress
+  FORWARDED_ALLOW_IPS: "*"                          # NARROW to the web pods' / ingress CIDR if your CNI allows; the NetworkPolicy already limits who can reach the api
+  UDI_LOG_LEVEL: "INFO"
+  UDI_API_PROCESSES: "2"                            # uvicorn processes per api pod (one process uses about one core)
+  UDI_DB_POOL_SIZE: "10"                            # per process, per pool (platform + execution store): see docs/DEPLOYMENT.md "Database connections"
+  UDI_DB_MAX_OVERFLOW: "5"
+  UDI_DB_POOL_TIMEOUT: "10"
+  UDI_DASHBOARD_CACHE_SECONDS: "5"
+  UDI_LICENCE_ENFORCEMENT: "on"
+  # Object storage is REQUIRED with more than one pod: api and workers must see the same uploads and spooled chunks. A shared ReadWriteMany volume also works
+  # (UDI_ARTIFACT_DIR) but S3-compatible storage is the tested-for-correctness option (docs/OBJECT_STORE.md; never measured for speed, never run against real S3 here).
+  UDI_ARTIFACT_BACKEND: "s3"
+  UDI_S3_BUCKET: "udi-artifacts"                    # CHANGE
+  UDI_S3_REGION: "eu-west-1"                        # CHANGE
+  UDI_S3_PREFIX: "udi"
+  UDI_S3_SSE: "AES256"
+  UDI_UPLOAD_MAX_MB: "200"

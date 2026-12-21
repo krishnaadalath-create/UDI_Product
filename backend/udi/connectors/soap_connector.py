@@ -142,7 +142,7 @@ class SoapConnector(Connector):
             if self.s.get("wss_password_type", "text") == "digest":
                 nonce = os.urandom(16)
                 created = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                digest = base64.b64encode(hashlib.sha1(nonce + created.encode() + self.s["wss_password"].encode()).digest()).decode()  # noqa: S324 (mandated by the profile)
+                digest = base64.b64encode(hashlib.sha1(nonce + created.encode() + self.s["wss_password"].encode()).digest()).decode()  # noqa: S324  # nosec B324 - WS-Security UsernameToken PasswordDigest is SHA-1 by specification; not used for storage or signatures
                 pw.set("Type", PW_DIGEST); pw.text = digest
                 ET.SubElement(tok, f"{{{WSSE}}}Nonce").text = base64.b64encode(nonce).decode()
                 ET.SubElement(tok, f"{{{WSU}}}Created").text = created

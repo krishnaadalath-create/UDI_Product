@@ -8,7 +8,7 @@ import cryptography.fernet as F
 import os as _os; _os.environ.setdefault("UDI_LICENCE_ENFORCEMENT", "off")  # these E2Es predate licensing; the licence E2E runs with enforcement ON
 work = SP / "db"; work.mkdir(exist_ok=True)
 for f in work.glob("d.db*"): f.unlink()
-PW = "mp-admin-password-1"
+PW = "mp-zebra-orbit-pass-1"
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'd.db').as_posix()}", "UDI_JWT_SECRET": "db-secret-" * 5, "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(),
        "UDI_ADMIN_PASSWORD": PW, "UDI_API_URL": "http://127.0.0.1:8019", "UDI_INLINE_WORKER": "1", "PYTHONUNBUFFERED": "1"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)

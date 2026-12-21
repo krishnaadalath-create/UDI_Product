@@ -1,9 +1,19 @@
 import { useEffect, useState } from "react";
 import { FORMS, OPTION_EXAMPLES, ROW_ADAPTERS, splitList, type Col, type Field, type NodeType } from "../flowModel";
-import { api, type Connection, type TemplateSummary } from "../api";
+import { api, type Connection, type ManagedFile, type TemplateSummary } from "../api";
+import { useLoad } from "./ui";
 import { SuggestPanel, type SuggestInputs } from "./SuggestPanel";
 
 type Cfg = Record<string, unknown>;
+
+/** Source object for a managed_files connection: suggests the names of uploaded files (a name always means its latest upload). */
+function FileObjectField({ label, value, onChange, help }: { label: string; value: string; onChange: (v: string) => void; help?: string }) {
+  const files = useLoad(() => api<{ items: ManagedFile[] }>("/files?limit=200&sort=name&order=asc"), []);
+  const names = [...new Set((files.data?.items ?? []).map((f) => f.name))];
+  return <label>{label}<input value={value} list="udi-uploaded-files" onChange={(e) => onChange(e.target.value)} placeholder="uploaded file name, or #file-id" />
+    <datalist id="udi-uploaded-files">{names.map((n) => <option key={n} value={n} />)}</datalist>
+    <small className="muted">{help ?? "A name means the most recent upload with that name; #id means exactly that file."}</small></label>;
+}
 
 function ListInput({ label, value, onCommit, help }: { label: string; value: string[]; onCommit: (v: string[]) => void; help?: string }) {
   const [raw, setRaw] = useState(value.join(", "));
@@ -73,7 +83,9 @@ export function Properties({ id, type, config, connections, disabled, onChange, 
       {FORMS[type].map((f) => {
         const v = config[f.key];
         switch (f.kind) {
-          case "text": return <label key={f.key}>{f.label}<input value={String(v ?? "")} placeholder={f.placeholder} onChange={(e) => set(f.key, e.target.value)} />
+          case "text": if (f.key === "object" && type === "source" && connections.find((c) => c.code === config.connection)?.connector_type === "managed_files")
+            return <FileObjectField key={f.key} label={f.label} value={String(v ?? "")} onChange={(x) => set(f.key, x)} />;
+          return <label key={f.key}>{f.label}<input value={String(v ?? "")} placeholder={f.placeholder} onChange={(e) => set(f.key, e.target.value)} />
             {f.help && <small className="muted">{f.help}</small>}</label>;
           case "select": return <label key={f.key}>{f.label}<select value={String(v ?? f.options[0])} onChange={(e) => set(f.key, e.target.value)}>
             {f.options.map((o) => <option key={o}>{o}</option>)}</select></label>;

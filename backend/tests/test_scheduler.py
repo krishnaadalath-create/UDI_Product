@@ -232,3 +232,23 @@ def test_no_retry_policy_means_failures_are_just_recorded(env):
     sc.tick(due); env.worker().drain()
     assert sc.tick(due + timedelta(hours=1))["retried"] == 0
     assert history(env, s["id"])[0]["final_status"] == "FAILED"
+
+
+def test_housekeeping_removes_old_sessions_but_never_live_or_recent_ones(env):
+    s = sched(env)
+    now = datetime(2027, 1, 20, 12, 0, 0)  # far ahead of the fixture's own sign-in, which therefore counts as long expired
+    with Session(env.eng) as db:
+        uid = db.scalars(select(m.User.id)).first()
+        before = set(db.scalars(select(m.AuthSession.id)).all())
+        def add(sid, expires, **kw):
+            db.add(m.AuthSession(id=sid, user_id=uid, created_at=now - timedelta(days=30), last_seen_at=now - timedelta(days=30), expires_at=expires, method="password", **kw))
+        add("live", now + timedelta(hours=1))
+        add("expired-long-ago", now - timedelta(days=9))
+        add("expired-yesterday", now - timedelta(days=1))
+        add("revoked-long-ago", now + timedelta(hours=1), revoked_at=now - timedelta(days=8), revoked_reason="logout")
+        add("revoked-yesterday", now + timedelta(hours=1), revoked_at=now - timedelta(days=1), revoked_reason="logout")
+        db.commit()
+    assert s._purge_sessions(now) == 2 + len(before)  # the two old test rows + the fixture's own long-expired session(s)
+    with Session(env.eng) as db:
+        assert sorted(db.scalars(select(m.AuthSession.id)).all()) == ["expired-yesterday", "live", "revoked-yesterday"]  # recent history and live sessions stay
+    assert s._purge_sessions(now + timedelta(minutes=1)) == 0  # at most every 10 minutes

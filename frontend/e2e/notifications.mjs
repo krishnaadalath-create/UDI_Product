@@ -18,7 +18,7 @@ async function session(email, pw) {
   await page.getByRole("link", { name: "Integrations" }).waitFor();
   return page;
 }
-const page = await session("admin@acme.com", "mp-admin-password-1");
+const page = await session("admin@acme.com", "mp-zebra-orbit-pass-1");
 await page.getByRole("link", { name: "Notifications" }).click();
 await page.getByText("No notification channels").waitFor(); step("empty state shown");
 await page.getByRole("button", { name: "New channel" }).click();
@@ -41,7 +41,7 @@ await get("/__set/500"); await row.getByRole("button", { name: "Send test" }).cl
 await page.getByText("Test failed: HTTP 500").waitFor(); step("failing destination reported honestly: Test failed: HTTP 500");
 await get("/__set/200");
 // ---- real events through real worker + notifier processes
-const tok = await login("admin@acme.com", "mp-admin-password-1");
+const tok = await login("admin@acme.com", "mp-zebra-orbit-pass-1");
 const before = +(await get("/__count"));
 const ok = await run(tok, "ok_flow"); step("ran ok_flow: " + ok.status);
 await until(async () => (await get("/__all")).includes("execution.completed"), 40000, "completed notification");
@@ -73,7 +73,7 @@ await page.locator("tbody tr", { hasText: "ABANDONED" }).first().getByRole("butt
 await until(async () => { await page.getByRole("button", { name: "Refresh" }).last().click(); await page.waitForTimeout(800); return (await page.locator("tbody tr", { hasText: "ABANDONED" }).count()) === 0; }, 30000, "retry sent");
 step("manual Retry delivered it once the destination recovered");
 // ---- non-admin
-const op = await session("operator@acme.com", "operator-password-1");
+const op = await session("operator@acme.com", "copper-harbor-pass-5");
 step("operator sees Notifications nav: " + (await op.getByRole("link", { name: "Notifications" }).count() > 0));
 await op.goto("http://localhost:5173/notifications"); await op.waitForTimeout(800);
 step("operator direct URL is redirected away: " + !op.url().includes("/notifications"));

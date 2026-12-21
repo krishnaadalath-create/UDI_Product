@@ -1,12 +1,17 @@
 """UDI control-plane API (v1). Authorization is enforced here, in the backend, on every route."""
 from __future__ import annotations
 
+import copy
 import dataclasses
+import os
+import shutil
 import hmac
 import secrets as pysecrets
 import hashlib
 import json
+import logging
 import re
+import threading
 import time
 import uuid
 from collections import defaultdict, deque
@@ -14,7 +19,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from urllib.parse import urlparse
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -25,7 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from udi.db import make_engine
 from udi.jobs import JobQueue, MemoryQueue, workers as workers_table
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from udi.agent import AGENT_VERSION
 from udi.agent import protocol as AP
 from udi.agent.gateway import AgentGateway, set_gateway, version_tuple
@@ -34,9 +40,16 @@ from udi.connectors.fusion import templates as fusion_templates
 from udi.connectors.fusion.files import TemplateError
 from udi.notifications.catalog import EVENTS, KINDS
 from udi.notifications.safety import UnsafeDestination, check_host, check_recipients, check_url
-from udi.notifications.service import Dispatcher, notify, simple_payload
+from udi.notifications.service import Dispatcher, notify, notify_execution_finished, notify_execution_started, simple_payload
 from udi.scheduling.timing import (in_blackout, next_fire, next_n, tz_of, validate_blackouts, validate_spec)
+from udi.platform import agent_exec
+from udi.files import catalog as files_catalog
+from udi.files import readers as file_readers
+from udi.files import service as fsvc
+from udi.files import validate as fvalid
 from udi.platform import approvals as appr
+from udi.platform import passwords as pwpolicy
+from udi.platform import sso
 from udi.platform import dashboard as dash
 from udi.platform import licence as lic
 from udi.platform import promotion as promo
@@ -81,6 +94,16 @@ class Settings:
     agent_min_version: str = "1.0.0"
     agent_key_max_age_days: int = 90
     agent_key_grace_seconds: int = 600
+    files: fsvc.FileSettings = field(default_factory=fsvc.FileSettings)  # upload limits, retention and the malware-scan policy (main.py builds it from the environment)
+    uploads_per_minute: int = 30
+    # Account protection and response hardening (udi.api.main reads these from UDI_LOCKOUT_THRESHOLD / UDI_LOCKOUT_MINUTES / UDI_HSTS / UDI_ALLOWED_ORIGINS / UDI_TRUST_PROXY).
+    lockout_threshold: int = 5  # consecutive wrong passwords before a temporary lockout (0 = never lock)
+    lockout_minutes: int = 15
+    hsts: bool = False  # send Strict-Transport-Security (only when UDI is served over HTTPS)
+    allowed_origins: tuple = ()  # extra browser origins allowed to make state-changing calls (the page's own origin and public_url always are)
+    trust_proxy: bool = False  # honour X-Forwarded-Host when comparing the Origin header (behind a reverse proxy)
+    dashboard_cache_seconds: float = 0.0  # >0: the dashboard's run statistics (the expensive part) are reused for this long per organisation/window/visible environments
+    agent_run_stale_seconds: float = 180.0  # an agent-run that stops reporting for this long is failed (Retry resumes it)
     # Licence trust anchors + enforcement. The default here is OFF for direct construction (tests/dev); udi.api.main
     # builds it with LicenceConfig.from_env(), which enforces unless UDI_LICENCE_ENFORCEMENT=off.
     licence: lic.LicenceConfig = field(default_factory=lic.LicenceConfig)
@@ -100,6 +123,62 @@ class UserIn(BaseModel):
     email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
     display_name: str = ""
     password: str = Field(min_length=12)
+
+
+class SsoProviderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    kind: str = Field(pattern=r"^(oidc|saml)$")
+    issuer: str = Field(default="", max_length=500)
+    client_id: str = Field(default="", max_length=300)
+    client_secret: Optional[str] = Field(default=None, max_length=2000)  # write-only: stored in the secrets store, never returned
+    scopes: str = Field(default="openid email profile", max_length=200)
+    idp_entity_id: str = Field(default="", max_length=500)
+    idp_sso_url: str = Field(default="", max_length=500)
+    idp_certificates: list[str] = Field(default_factory=list, max_length=5)
+    sp_entity_id: str = Field(default="", max_length=500)
+    allowed_domains: list[str] = Field(default_factory=list, max_length=50)
+    jit_provisioning: bool = False
+    default_role: str = Field(default="", max_length=64)
+    group_claim: str = Field(default="", max_length=100)
+    group_role_map: dict[str, str] = Field(default_factory=dict)
+    email_claim: str = Field(default="email", max_length=100)
+    require_verified_email: bool = True
+    enforce: bool = False
+
+
+class SsoProviderPatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    issuer: Optional[str] = Field(default=None, max_length=500)
+    client_id: Optional[str] = Field(default=None, max_length=300)
+    client_secret: Optional[str] = Field(default=None, max_length=2000)
+    scopes: Optional[str] = Field(default=None, max_length=200)
+    idp_entity_id: Optional[str] = Field(default=None, max_length=500)
+    idp_sso_url: Optional[str] = Field(default=None, max_length=500)
+    idp_certificates: Optional[list[str]] = Field(default=None, max_length=5)
+    sp_entity_id: Optional[str] = Field(default=None, max_length=500)
+    allowed_domains: Optional[list[str]] = Field(default=None, max_length=50)
+    jit_provisioning: Optional[bool] = None
+    default_role: Optional[str] = Field(default=None, max_length=64)
+    group_claim: Optional[str] = Field(default=None, max_length=100)
+    group_role_map: Optional[dict[str, str]] = None
+    email_claim: Optional[str] = Field(default=None, max_length=100)
+    require_verified_email: Optional[bool] = None
+    enforce: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class SsoExchangeIn(BaseModel):
+    code: str = Field(max_length=200)
+
+
+class FileOptionsIn(BaseModel):
+    description: Optional[str] = Field(default=None, max_length=1000)
+    retention_days: Optional[int] = Field(default=None, ge=1, le=36500)
+    options: Optional[dict] = None
+
+
+class AgentExecIn(BaseModel):
+    agent_id: str
 
 
 class LicenceIn(BaseModel):
@@ -310,13 +389,71 @@ def err(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
+log_ready = logging.getLogger("udi.api.ready")
+
+
 def create_app(settings: Settings) -> FastAPI:
     engine: Engine = make_engine(settings.database_url)
     SessionLocal = sessionmaker(engine, expire_on_commit=False)
+    # The execution store gets its OWN connection pool. A request already holds one pooled connection for its platform session; if the store took a second one from the SAME
+    # pool, enough concurrent requests would each hold one and wait for another (pool deadlock: every request stalls until the pool timeout, then fails with 500).
+    # Found by the load test (docs/PERFORMANCE.md). In-memory SQLite (tests) has one connection by nature, so it shares the engine.
+    store_engine: Engine = engine if settings.database_url == "sqlite://" or ":memory:" in settings.database_url else make_engine(settings.database_url)
     app = FastAPI(title="UDI Control Plane", version="1.0.0")
     bearer = HTTPBearer(auto_error=False)
     login_hits: dict[str, deque] = defaultdict(deque)
     app.state.engine = engine
+    app.state.store_engine = store_engine
+    files_catalog.configure(engine)  # lets the managed_files connector find uploaded files in this process
+
+    @app.middleware("http")
+    async def _upload_size_gate(request: Request, call_next):
+        """Refuse an oversized upload BEFORE its body is read. A client that does not declare a length is refused too (no unbounded streaming)."""
+        if request.method == "POST" and request.url.path == "/api/v1/files":
+            cl = request.headers.get("content-length")
+            if cl is None:
+                return JSONResponse({"error": {"code": "LENGTH_REQUIRED", "message": "uploads must declare their size (Content-Length)"}}, status_code=411)
+            try:
+                too_big = int(cl) > settings.files.max_bytes + (1 << 20)
+            except ValueError:
+                too_big = True
+            if too_big:
+                return JSONResponse({"error": {"code": "TOO_LARGE", "message": f"the upload exceeds the limit of {settings.files.max_bytes / (1 << 20):.0f} MB"}}, status_code=413)
+        return await call_next(request)
+
+    def _origin_of(url: str) -> str:
+        p = urlparse(url)
+        return f"{p.scheme}://{p.netloc}".lower() if p.scheme and p.netloc else ""
+
+    @app.middleware("http")
+    async def _browser_protections(request: Request, call_next):
+        """(1) CSRF defence in depth: UDI authenticates with a bearer token in a header (never a cookie), so a forged cross-site request cannot carry credentials; this
+        additionally refuses state-changing requests whose Origin is not this site, an allowed origin, or the configured public URL. Requests without an Origin
+        (agents, scripts, curl) are not browser cross-site requests and pass. (2) Security headers on every response."""
+        path = request.url.path
+        # The SAML assertion consumer is POSTed by the browser FROM the identity provider's site, so its Origin is legitimately foreign (or "null"). It is protected
+        # by the signed response + the single-use state bound to the browser's cookie instead.
+        sso_acs = path.startswith("/api/v1/auth/sso/") and path.endswith("/acs")
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not sso_acs:
+            origin = request.headers.get("origin")
+            if origin is not None:
+                host = ((request.headers.get("x-forwarded-host") if settings.trust_proxy else None) or request.headers.get("host", "")).lower()
+                ok = origin != "null" and (urlparse(origin).netloc.lower() == host or _origin_of(origin) in {o.rstrip("/").lower() for o in settings.allowed_origins}
+                                           or (settings.public_url and _origin_of(origin) == _origin_of(settings.public_url)))
+                if not ok:
+                    return JSONResponse({"error": {"code": "CSRF_ORIGIN", "message": "cross-site request refused"}}, status_code=403)
+        resp = await call_next(request)
+        h = resp.headers
+        for k, v in (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
+                     ("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()"), ("Cross-Origin-Opener-Policy", "same-origin"),
+                     ("Cross-Origin-Resource-Policy", "same-origin")):
+            h.setdefault(k, v)
+        if request.url.path.startswith("/api/"):
+            h.setdefault("Cache-Control", "no-store")  # API answers (tokens, business data) are never cached
+            h.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        if settings.hsts:
+            h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return resp
 
     @app.exception_handler(HTTPException)
     async def _http_err(_req: Request, exc: HTTPException):
@@ -331,7 +468,7 @@ def create_app(settings: Settings) -> FastAPI:
         with SessionLocal() as s:
             yield s
 
-    def current_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer),
+    def current_user(request: Request, cred: HTTPAuthorizationCredentials | None = Depends(bearer),
                      db: Session = Depends(get_db)) -> m.User:
         claims = read_claims(settings.jwt_secret, cred.credentials) if cred else None
         user = db.get(m.User, claims["sub"]) if claims else None
@@ -339,7 +476,31 @@ def create_app(settings: Settings) -> FastAPI:
             raise err(401, "UNAUTHENTICATED", "invalid or expired credentials")
         if user.password_changed_at and int(claims.get("iat", 0)) < int(user.password_changed_at.replace(tzinfo=timezone.utc).timestamp()):
             raise err(401, "UNAUTHENTICATED", "invalid or expired credentials")  # password changed/reset: older sessions end
+        sess = db.get(m.AuthSession, claims.get("jti") or "")  # a token is only honoured while its session is alive
+        now = _naive_now()
+        if not sess or sess.user_id != user.id or sess.revoked_at is not None or sess.expires_at <= now:
+            raise err(401, "UNAUTHENTICATED", "invalid or expired credentials")
+        if (now - sess.last_seen_at).total_seconds() > 60:  # at most one write a minute per session
+            sess.last_seen_at = now
+            db.commit()
+        request.state.session_id = sess.id
         return user
+
+    def _new_session(db: Session, user: m.User, request: Request, method: str) -> dict:
+        now = _naive_now()
+        s = m.AuthSession(user_id=user.id, created_at=now, last_seen_at=now, expires_at=now + timedelta(seconds=settings.jwt_ttl_seconds), method=method,
+                          ip=(request.client.host if request.client else "")[:64], user_agent=(request.headers.get("user-agent") or "")[:200])
+        db.add(s)
+        db.flush()
+        return {"access_token": make_token(settings.jwt_secret, user.id, settings.jwt_ttl_seconds, jti=s.id), "token_type": "bearer", "expires_in": settings.jwt_ttl_seconds}
+
+    def _revoke_sessions(db: Session, user_id: str, reason: str, keep: str | None = None) -> int:
+        n = 0
+        for s in db.scalars(select(m.AuthSession).where(m.AuthSession.user_id == user_id, m.AuthSession.revoked_at.is_(None))):
+            if s.id != keep:
+                s.revoked_at, s.revoked_reason = _naive_now(), reason
+                n += 1
+        return n
 
     def env_by_code(db: Session, user: m.User, code: str) -> m.Environment:
         env = db.scalar(select(m.Environment).where(m.Environment.org_id == user.org_id,
@@ -405,8 +566,11 @@ def create_app(settings: Settings) -> FastAPI:
         except lic.LicenceBlock as e:
             raise StartError(e.code, e.message) from e
 
+    _dash_cache: dict = {}
+    _dash_lock = threading.Lock()
+
     def exec_store() -> Store:
-        return Store(engine, create_tables=False)
+        return Store(store_engine, create_tables=False)
 
     def run_env(db: Session, user: m.User, run: dict | None) -> m.Environment:
         """Resolve a run's environment; 404 for missing OR cross-org runs (no existence leak)."""
@@ -429,16 +593,69 @@ def create_app(settings: Settings) -> FastAPI:
             raise err(429, "RATE_LIMITED", "too many login attempts")
         q.append(now)
         user = db.scalar(select(m.User).where(m.User.email == body.email.lower()))
-        ok = bool(user and user.is_active and user.password_hash and verify_password(body.password, user.password_hash))
+        locked = bool(user and user.locked_until and user.locked_until > _naive_now())
+        pw_ok = bool(user and user.password_hash and verify_password(body.password, user.password_hash))  # always verified: a locked account answers in the same time
         if not user:
             verify_password(body.password, "scrypt$AAAA$AAAA")  # keep timing similar
-        audit(db, user if ok else None, "auth.login" if ok else "auth.login_failed", "user",
-              user.id if user else "", email=body.email.lower())
+        ok = bool(pw_ok and user.is_active and not locked)
+        if ok and _sso_enforced(db, user) and not allowed(db, user, "user.manage", None):  # only after a CORRECT password, so this never confirms an account exists
+            audit(db, user, "auth.password_refused_sso", "user", user.id)
+            db.commit()
+            raise err(403, "SSO_REQUIRED", "your organisation requires single sign-on")
+        if user and user.is_active and not locked and not pw_ok and settings.lockout_threshold > 0:
+            user.failed_logins = (user.failed_logins or 0) + 1
+            if user.failed_logins >= settings.lockout_threshold:
+                user.locked_until, user.failed_logins = _naive_now() + timedelta(minutes=settings.lockout_minutes), 0
+                audit(db, user, "auth.account_locked", "user", user.id, minutes=settings.lockout_minutes)
+        if ok:
+            user.failed_logins, user.locked_until = 0, None
+        if ok:
+            audit(db, user, "auth.login", "user", user.id, email=body.email.lower())
+        else:  # attributed to the account's organisation (so its administrators can see attacks on it), with no actor: nobody authenticated
+            db.add(m.AuditEvent(org_id=user.org_id if user else None, actor_id=None, action="auth.login_failed", entity_type="user", entity_id=user.id if user else "",
+                                environment_code=None, detail={"email": body.email.lower(), **({"locked": True} if locked else {})}))
+        out = _new_session(db, user, request, "password") if ok else None
         db.commit()
-        if not ok:
+        if not ok:  # the same answer for a wrong password, an unknown account, an inactive account and a locked account: nothing to enumerate
             raise err(401, "UNAUTHENTICATED", "invalid credentials")
-        return {"access_token": make_token(settings.jwt_secret, user.id, settings.jwt_ttl_seconds),
-                "token_type": "bearer", "expires_in": settings.jwt_ttl_seconds}
+        return out
+
+    @app.post("/api/v1/auth/logout")
+    def logout(request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        s = db.get(m.AuthSession, request.state.session_id)
+        s.revoked_at, s.revoked_reason = _naive_now(), "logout"
+        audit(db, user, "auth.logout", "user", user.id)
+        db.commit()
+        return {"ok": True}
+
+    def _session_view(s: m.AuthSession, current: str | None) -> dict:
+        return {"id": s.id, "created_at": s.created_at, "last_seen_at": s.last_seen_at, "expires_at": s.expires_at, "ip": s.ip, "user_agent": s.user_agent,
+                "method": s.method, "current": s.id == current}
+
+    def _live_sessions(db: Session, user_id: str) -> list[m.AuthSession]:
+        return list(db.scalars(select(m.AuthSession).where(m.AuthSession.user_id == user_id, m.AuthSession.revoked_at.is_(None), m.AuthSession.expires_at > _naive_now())
+                               .order_by(m.AuthSession.created_at.desc())))
+
+    @app.get("/api/v1/auth/sessions")
+    def my_sessions(request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        return {"items": [_session_view(s, request.state.session_id) for s in _live_sessions(db, user.id)]}
+
+    @app.delete("/api/v1/auth/sessions/{sid}")
+    def end_my_session(sid: str, request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        s = db.get(m.AuthSession, sid)
+        if not s or s.user_id != user.id or s.revoked_at is not None:
+            raise err(404, "NOT_FOUND", "session not found")
+        s.revoked_at, s.revoked_reason = _naive_now(), "ended by user"
+        audit(db, user, "auth.session_ended", "user", user.id, own=sid == request.state.session_id)
+        db.commit()
+        return {"ok": True}
+
+    @app.post("/api/v1/auth/sessions/revoke-others")
+    def end_other_sessions(request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        n = _revoke_sessions(db, user.id, "ended by user", keep=request.state.session_id)
+        audit(db, user, "auth.sessions_ended", "user", user.id, count=n)
+        db.commit()
+        return {"ended": n}
 
     @app.get("/api/v1/me")
     def me(user: m.User = Depends(current_user), db: Session = Depends(get_db)):
@@ -456,10 +673,276 @@ def create_app(settings: Settings) -> FastAPI:
                 "permissions": [{"permission": p, "environment": e}
                                 for p, e in sorted(set(perms), key=lambda x: (x[0], x[1] or ""))]}
 
+    # ------------------------------------------------------------------ single sign-on (decisions #83-88)
+    sso_net = sso.Net(allow_private=settings.allow_private_destinations, allow_http=settings.allow_http_destinations)
+
+    def _sso_enforced(db: Session, user: m.User) -> bool:
+        return bool(db.scalar(select(func.count()).select_from(m.SsoProvider).where(m.SsoProvider.org_id == user.org_id, m.SsoProvider.enabled.is_(True), m.SsoProvider.enforce.is_(True))))
+
+    def _base(request: Request) -> str:
+        return (settings.public_url or str(request.base_url)).rstrip("/")
+
+    def _urls(request: Request, p: m.SsoProvider) -> dict:
+        b = _base(request)
+        return {"redirect_uri": f"{b}/api/v1/auth/sso/callback", "acs_url": f"{b}/api/v1/auth/sso/{p.id}/acs", "metadata_url": f"{b}/api/v1/auth/sso/{p.id}/metadata",
+                "start_url": f"{b}/api/v1/auth/sso/{p.id}/start"}
+
+    def _sso_cookie(resp, request: Request, binding: str | None) -> None:
+        secure = _base(request).startswith("https://")
+        kw = dict(httponly=True, secure=secure, samesite="none" if secure else "lax", path="/api/v1/auth/sso", max_age=sso.STATE_TTL)  # None+Secure so a SAML POST from the IdP carries it
+        if binding is None:
+            resp.delete_cookie("udi_sso", path="/api/v1/auth/sso")
+        else:
+            resp.set_cookie("udi_sso", binding, **kw)
+
+    def _sso_fail(db: Session, request: Request, e: "sso.SsoError", p: m.SsoProvider | None) -> Response:
+        db.add(m.AuditEvent(org_id=p.org_id if p else None, actor_id=None, action="auth.sso_failed", entity_type="sso_provider", entity_id=p.id if p else "", environment_code=None,
+                            detail={"reason": e.code, "detail": e.detail[:300]}))
+        db.commit()
+        r = Response(status_code=303, headers={"Location": f"/login?sso_error={e.code}"})
+        _sso_cookie(r, request, None)
+        return r
+
+    def _sso_success(db: Session, request: Request, p: m.SsoProvider, ident: "sso.Identity", tx: m.SsoTransaction) -> Response:
+        user, created = sso.resolve_user(db, p, ident)
+        if created:
+            try:
+                lic.check_email(db, user.org_id, settings.licence, user.email)
+            except lic.LicenceBlock as e:
+                db.rollback()
+                raise sso.SsoError("licence", e.code) from e
+        user.failed_logins, user.locked_until = 0, None
+        code = sso.new_exchange(db, user.id, p.kind, tx.return_to)
+        db.add(m.AuditEvent(org_id=user.org_id, actor_id=user.id, action="auth.sso_login", entity_type="sso_provider", entity_id=p.id, environment_code=None,
+                            detail={"provider": p.name, "created": created}))
+        db.commit()
+        r = Response(status_code=303, headers={"Location": f"/login/sso?code={code}"})
+        _sso_cookie(r, request, None)
+        return r
+
+    @app.get("/api/v1/auth/sso/providers")
+    def sso_public_providers(db: Session = Depends(get_db)):
+        """What the sign-in page needs: the NAMES of enabled providers and where to start. No configuration, no organisation data."""
+        return {"items": [{"id": p.id, "name": p.name, "kind": p.kind} for p in db.scalars(select(m.SsoProvider).where(m.SsoProvider.enabled.is_(True)).order_by(m.SsoProvider.name))]}
+
+    def _enabled(db: Session, pid: str) -> m.SsoProvider:
+        p = db.get(m.SsoProvider, pid)
+        if not p or not p.enabled:
+            raise err(404, "NOT_FOUND", "single sign-on provider not found")
+        return p
+
+    @app.get("/api/v1/auth/sso/{pid}/start")
+    def sso_start(pid: str, request: Request, return_to: str = "/", db: Session = Depends(get_db)):
+        p = _enabled(db, pid)
+        try:
+            if p.kind == "oidc":
+                url, binding = sso.oidc_start(db, p, sso_net, _urls(request, p)["redirect_uri"], return_to)
+            else:
+                url, binding = sso.saml_start(db, p, _urls(request, p)["acs_url"], return_to)
+            sso.purge(db)
+            db.commit()
+        except sso.SsoError as e:
+            return _sso_fail(db, request, e, p)
+        r = Response(status_code=303, headers={"Location": url})
+        _sso_cookie(r, request, binding)
+        return r
+
+    @app.get("/api/v1/auth/sso/callback")
+    def sso_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None, db: Session = Depends(get_db)):
+        p = None
+        try:
+            tx0 = db.get(m.SsoTransaction, state) if state and len(state) <= 64 else None
+            p = db.get(m.SsoProvider, tx0.provider_id) if tx0 else None
+            tx = sso.take_transaction(db, state, request.cookies.get("udi_sso"))
+            db.commit()  # the state is spent even if everything after this fails
+            if not p or not p.enabled or p.kind != "oidc":
+                raise sso.SsoError("state_invalid", "provider unavailable")
+            if error:
+                raise sso.SsoError("idp_denied", error[:100])
+            if not code or len(code) > 2000:
+                raise sso.SsoError("token_failed", "no authorization code")
+            secret = settings.secrets.get(p.client_secret_ref).get("client_secret") if p.client_secret_ref else None
+            ident = sso.oidc_identity(p, sso_net, secret, tx, code, _urls(request, p)["redirect_uri"])
+            return _sso_success(db, request, p, ident, tx)
+        except sso.SsoError as e:
+            db.rollback()
+            return _sso_fail(db, request, e, p)
+
+    @app.post("/api/v1/auth/sso/{pid}/acs")
+    def sso_acs(pid: str, request: Request, SAMLResponse: str = Form(default="", max_length=2_000_000), RelayState: str = Form(default="", max_length=100),
+                db: Session = Depends(get_db)):
+        p = db.get(m.SsoProvider, pid)
+        try:
+            if not p or not p.enabled or p.kind != "saml":
+                raise sso.SsoError("state_invalid", "provider unavailable")
+            tx = sso.take_transaction(db, RelayState, request.cookies.get("udi_sso"))
+            db.commit()
+            if tx.provider_id != p.id:
+                raise sso.SsoError("state_invalid", "state belongs to another provider")
+            ident = sso.saml_identity(db, p, SAMLResponse, tx, _urls(request, p)["acs_url"])
+            return _sso_success(db, request, p, ident, tx)
+        except sso.SsoError as e:
+            db.rollback()
+            return _sso_fail(db, request, e, p)
+
+    @app.get("/api/v1/auth/sso/{pid}/metadata")
+    def sso_metadata(pid: str, request: Request, db: Session = Depends(get_db)):
+        p = _enabled(db, pid)
+        if p.kind != "saml":
+            raise err(404, "NOT_FOUND", "not a SAML provider")
+        return Response(sso.sp_metadata(p, _urls(request, p)["acs_url"]), media_type="application/samlmetadata+xml")
+
+    @app.post("/api/v1/auth/sso/exchange")
+    def sso_exchange(body: SsoExchangeIn, request: Request, db: Session = Depends(get_db)):
+        """The page trades the one-time code (valid 60 s, once) for a session token. The token itself never appears in a URL, history entry or referrer."""
+        try:
+            ex = sso.take_exchange(db, body.code)
+        except sso.SsoError:
+            db.commit()
+            raise err(401, "UNAUTHENTICATED", "invalid or expired sign-in code") from None
+        user = db.get(m.User, ex.user_id)
+        if not user or not user.is_active:
+            db.commit()
+            raise err(401, "UNAUTHENTICATED", "invalid or expired sign-in code")
+        out = _new_session(db, user, request, ex.method)
+        db.commit()
+        return {**out, "return_to": ex.return_to}
+
+    # --- administration (sso.manage)
+    def _sso_view(request: Request, p: m.SsoProvider) -> dict:
+        return {"id": p.id, "name": p.name, "kind": p.kind, "enabled": p.enabled, "issuer": p.issuer, "client_id": p.client_id, "has_client_secret": bool(p.client_secret_ref),
+                "scopes": p.scopes, "idp_entity_id": p.idp_entity_id, "idp_sso_url": p.idp_sso_url, "idp_certificates": len(p.idp_certificates or []),
+                "sp_entity_id": p.sp_entity_id, "allowed_domains": p.allowed_domains, "jit_provisioning": p.jit_provisioning, "default_role": p.default_role,
+                "group_claim": p.group_claim, "group_role_map": p.group_role_map, "email_claim": p.email_claim, "require_verified_email": p.require_verified_email,
+                "enforce": p.enforce, "created_at": p.created_at, **_urls(request, p)}
+
+    def _sso_own(db: Session, user: m.User, pid: str) -> m.SsoProvider:
+        p = db.get(m.SsoProvider, pid)
+        if not p or p.org_id != user.org_id:
+            raise err(404, "NOT_FOUND", "single sign-on provider not found")
+        return p
+
+    def _sso_validate(db: Session, p: m.SsoProvider) -> None:
+        def bad(msg: str):
+            raise err(422, "INVALID_SSO", msg)
+        if p.kind == "oidc":
+            if not p.issuer or not p.client_id:
+                bad("an OpenID Connect provider needs an issuer and a client id")
+            try:
+                check_url(p.issuer, settings.allow_private_destinations, settings.allow_http_destinations)
+            except UnsafeDestination as e:
+                bad(f"issuer: {e}")
+        else:
+            if not p.idp_entity_id or not p.idp_sso_url or not p.idp_certificates:
+                bad("a SAML provider needs the identity provider's entity id, sign-on URL and at least one signing certificate")
+            sch = urlparse(p.idp_sso_url)  # only the BROWSER goes there (we never call it), so no DNS/SSRF check: an internal identity provider is legitimate. Plain http only in dev.
+            if not sch.netloc or sch.scheme != "https" and not (sch.scheme == "http" and settings.allow_http_destinations):
+                bad("the sign-on URL must be an https URL")
+            from cryptography import x509
+            for c in p.idp_certificates:
+                try:
+                    x509.load_pem_x509_certificate(c.encode())
+                except Exception:  # noqa: BLE001
+                    bad("a signing certificate is not a valid PEM certificate")
+        p.allowed_domains = sorted({d.strip().lower().lstrip("@") for d in (p.allowed_domains or []) if d.strip()})
+        if p.jit_provisioning:
+            if not p.allowed_domains:
+                bad("automatic account creation requires at least one allowed e-mail domain")
+            if not p.default_role:
+                bad("automatic account creation requires a default role")
+        for rn in {p.default_role, *p.group_role_map.values()} - {""}:
+            role = db.scalar(select(m.Role).where(m.Role.name == rn))
+            if not role:
+                bad(f"role '{rn}' does not exist")
+            if {"user.manage", "sso.manage"} & {rp.permission_code for rp in role.permissions}:  # an identity provider must never be able to mint administrators
+                bad(f"role '{rn}' can administer users or sign-in and cannot be assigned automatically")
+
+    @app.get("/api/v1/sso/providers")
+    def sso_list(request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require(db, user, "sso.manage")
+        return {"items": [_sso_view(request, p) for p in db.scalars(select(m.SsoProvider).where(m.SsoProvider.org_id == user.org_id).order_by(m.SsoProvider.name))]}
+
+    @app.post("/api/v1/sso/providers", status_code=201)
+    def sso_create(body: SsoProviderIn, request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require(db, user, "sso.manage")
+        p = m.SsoProvider(org_id=user.org_id, created_by=user.id, enabled=False, **body.model_dump(exclude={"client_secret"}))
+        _sso_validate(db, p)
+        db.add(p)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            raise err(409, "CONFLICT", "a provider with that name already exists") from None
+        if not p.sp_entity_id and p.kind == "saml":
+            p.sp_entity_id = _urls(request, p)["metadata_url"]
+        if body.client_secret:
+            p.client_secret_ref = f"sso:{p.id}"
+        audit(db, user, "sso.provider_created", "sso_provider", p.id, name=p.name, kind=p.kind)  # never the secret
+        db.commit()  # commit BEFORE touching the secrets store: it writes through its own connection and would otherwise wait on this transaction's lock
+        if body.client_secret:
+            try:
+                settings.secrets.put(p.client_secret_ref, {"client_secret": body.client_secret})
+            except Exception:
+                db.delete(p)  # no half-configured provider (one that claims a secret it does not have)
+                db.commit()
+                raise
+        return _sso_view(request, p)
+
+    @app.patch("/api/v1/sso/providers/{pid}")
+    def sso_update(pid: str, body: SsoProviderPatch, request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require(db, user, "sso.manage")
+        p = _sso_own(db, user, pid)
+        ch = body.model_dump(exclude_unset=True, exclude={"client_secret"})
+        for k, v in ch.items():
+            setattr(p, k, v)
+        _sso_validate(db, p)
+        if body.client_secret:
+            p.client_secret_ref = p.client_secret_ref or f"sso:{p.id}"
+        if {"issuer", "client_id"} & set(ch):
+            p.discovery = {}
+        if ch.get("enforce") and not p.enabled:
+            db.rollback()
+            raise err(422, "INVALID_SSO", "enable the provider before enforcing it")
+        audit(db, user, "sso.provider_updated", "sso_provider", p.id, fields=sorted(ch) + (["client_secret"] if body.client_secret else []))
+        db.commit()
+        if body.client_secret:
+            settings.secrets.put(p.client_secret_ref, {"client_secret": body.client_secret})
+        return _sso_view(request, p)
+
+    @app.delete("/api/v1/sso/providers/{pid}")
+    def sso_delete(pid: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require(db, user, "sso.manage")
+        p = _sso_own(db, user, pid)
+        db.query(m.UserIdentity).filter(m.UserIdentity.provider_id == p.id).delete()
+        ref = p.client_secret_ref
+        audit(db, user, "sso.provider_deleted", "sso_provider", p.id, name=p.name)
+        db.delete(p)
+        db.commit()
+        if ref:
+            settings.secrets.delete(ref)
+        return {"ok": True}
+
+    @app.post("/api/v1/sso/providers/{pid}/test")
+    def sso_test(pid: str, request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Checks the configuration without signing anyone in: fetches and validates the discovery document (OIDC), or checks the certificates (SAML)."""
+        require(db, user, "sso.manage")
+        p = _sso_own(db, user, pid)
+        try:
+            if p.kind == "oidc":
+                d = sso.discovery(p, sso_net, force=True)
+                db.commit()
+                return {"ok": True, "message": "discovery document is valid", "authorization_endpoint": d["authorization_endpoint"], "pkce": "S256" in (d.get("code_challenge_methods_supported") or [])}
+            from cryptography import x509
+            soon = [c for c in p.idp_certificates if x509.load_pem_x509_certificate(c.encode()).not_valid_after_utc < datetime.now(timezone.utc) + timedelta(days=30)]
+            return {"ok": not soon, "message": f"{len(soon)} certificate(s) expire within 30 days" if soon else "certificates are valid"}
+        except sso.SsoError as e:
+            return {"ok": False, "message": f"{e.code}: {e.detail[:200]}"}
+
     # ------------------------------------------------------------------ users / environments
     @app.post("/api/v1/users", status_code=201)
     def create_user(body: UserIn, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
         require(db, user, "user.manage")
+        _check_password(body.password, body.email, body.display_name)
         _lic_guard(lic.check_email, db, user.org_id, settings.licence, body.email.lower())
         u = m.User(org_id=user.org_id, email=body.email.lower(), display_name=body.display_name,
                    password_hash=hash_password(body.password))
@@ -507,6 +990,7 @@ def create_app(settings: Settings) -> FastAPI:
                               .where(m.UserRoleAssignment.user_id == u.id).order_by(m.Role.name)).all()
             out.append({"id": u.id, "email": u.email, "display_name": u.display_name, "is_active": u.is_active, "created_at": u.created_at.isoformat(),
                         "me": u.id == user.id, "can_sign_in_with_password": bool(u.password_hash),
+                        "locked": bool(u.locked_until and u.locked_until > _naive_now()), "active_sessions": len(_live_sessions(db, u.id)),
                         "roles": [{"assignment_id": a, "role": r, "environment": e} for a, r, e in rows]})
         return {"items": out}
 
@@ -574,6 +1058,7 @@ def create_app(settings: Settings) -> FastAPI:
                 for a in db.scalars(select(m.UserRoleAssignment).where(m.UserRoleAssignment.user_id == t.id))):
             raise err(409, "LAST_ADMIN", "this is the last active user who can manage users")
         t.is_active = False
+        _revoke_sessions(db, t.id, "deactivated")
         audit(db, user, "user.deactivate", "user", t.id)
         db.commit()
         return {"ok": True}
@@ -587,11 +1072,35 @@ def create_app(settings: Settings) -> FastAPI:
         db.commit()
         return {"ok": True}
 
-    def _check_password(pw: str, email: str) -> None:
-        if pw.lower() == email.lower() or email.split("@")[0].lower() in pw.lower() and len(email.split("@")[0]) >= 4:
-            raise err(422, "WEAK_PASSWORD", "the password must not contain the user's email name")
-        if len(set(pw)) < 5:
-            raise err(422, "WEAK_PASSWORD", "the password is too repetitive")
+    @app.post("/api/v1/users/{user_id}/unlock")
+    def unlock_user(user_id: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require(db, user, "user.manage")
+        t = _target(db, user, user_id)
+        t.failed_logins, t.locked_until = 0, None
+        audit(db, user, "user.unlock", "user", t.id)
+        db.commit()
+        return {"ok": True}
+
+    @app.get("/api/v1/users/{user_id}/sessions")
+    def user_sessions(user_id: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require(db, user, "user.manage")
+        t = _target(db, user, user_id)
+        return {"items": [_session_view(s, None) for s in _live_sessions(db, t.id)]}
+
+    @app.post("/api/v1/users/{user_id}/sessions/revoke")
+    def revoke_user_sessions(user_id: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Sign someone out everywhere (a lost laptop, a suspected compromise)."""
+        require(db, user, "user.manage")
+        t = _target(db, user, user_id)
+        n = _revoke_sessions(db, t.id, "ended by administrator")
+        audit(db, user, "user.sessions_revoked", "user", t.id, count=n)
+        db.commit()
+        return {"ended": n}
+
+    def _check_password(pw: str, email: str, name: str = "") -> None:
+        bad = pwpolicy.problems(pw, email, name)
+        if bad:
+            raise err(422, "WEAK_PASSWORD", "the password " + "; ".join(bad))
 
     @app.post("/api/v1/users/{user_id}/password")
     def reset_password(user_id: str, body: PasswordIn, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
@@ -600,12 +1109,14 @@ def create_app(settings: Settings) -> FastAPI:
         t = _target(db, user, user_id)
         _check_password(body.password, t.email)
         t.password_hash, t.password_changed_at = hash_password(body.password), _utc().replace(tzinfo=None)
+        t.failed_logins, t.locked_until = 0, None
+        _revoke_sessions(db, t.id, "password reset")
         audit(db, user, "user.password_reset", "user", t.id)  # the password itself is never recorded
         db.commit()
         return {"ok": True}
 
     @app.post("/api/v1/auth/change-password")
-    def change_password(body: ChangePasswordIn, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+    def change_password(body: ChangePasswordIn, request: Request, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
         k = f"chpw|{user.id}"
         q, now = login_hits[k], time.time()
         while q and now - q[0] > 60:
@@ -622,9 +1133,11 @@ def create_app(settings: Settings) -> FastAPI:
         _check_password(body.new_password, user.email)
         user.password_hash = hash_password(body.new_password)
         user.password_changed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        _revoke_sessions(db, user.id, "password changed")
         audit(db, user, "auth.change_password", "user", user.id)
+        out = _new_session(db, user, request, "password")
         db.commit()
-        return {"access_token": make_token(settings.jwt_secret, user.id, settings.jwt_ttl_seconds), "token_type": "bearer", "expires_in": settings.jwt_ttl_seconds}
+        return out
 
     @app.get("/api/v1/environments")
     def list_envs(user: m.User = Depends(current_user), db: Session = Depends(get_db)):
@@ -759,7 +1272,7 @@ def create_app(settings: Settings) -> FastAPI:
         audit(db, user, "connection.test", "connection", code, env=environment, ok=ok)
         db.commit()
         if not ok:  # after the commit: the notifier uses its own session
-            notify(engine, org_id=user.org_id, event="connector.failure", env_code=env.code, flow_code=None,
+            notify(store_engine, org_id=user.org_id, event="connector.failure", env_code=env.code, flow_code=None,
                    dedupe_key=f"conntest:{code}:{env.code}:{int(time.time() // 60)}",
                    payload=simple_payload("connector.failure", "error", f"Connection test failed: {code} ({env.code})",
                                           [["Connection", code], ["Environment", env.code]], [msg]))
@@ -958,12 +1471,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/v1/flows")
     def list_flows(user: m.User = Depends(current_user), db: Session = Depends(get_db)):
         require_any(db, user, "flow.read")
-        out = []
-        for f in db.scalars(select(m.Flow).where(m.Flow.org_id == user.org_id)):
-            v = db.scalars(select(m.FlowVersion).where(m.FlowVersion.flow_id == f.id)
-                           .order_by(m.FlowVersion.version.desc())).first()
-            out.append({"code": f.code, "name": f.name, "latest_version": v.version, "latest_status": v.status})
-        return {"items": out}
+        # ONE query (was one per flow, and it loaded every latest version's whole definition just to read two columns)
+        latest = select(m.FlowVersion.flow_id.label("fid"), func.max(m.FlowVersion.version).label("v")).group_by(m.FlowVersion.flow_id).subquery()
+        rows = db.execute(select(m.Flow.code, m.Flow.name, m.FlowVersion.version, m.FlowVersion.status).join(latest, latest.c.fid == m.Flow.id)
+                          .join(m.FlowVersion, (m.FlowVersion.flow_id == m.Flow.id) & (m.FlowVersion.version == latest.c.v)).where(m.Flow.org_id == user.org_id)
+                          .order_by(m.Flow.code)).all()
+        return {"items": [{"code": c, "name": n, "latest_version": v, "latest_status": s} for c, n, v, s in rows]}
 
     @app.get("/api/v1/flows/{code}/versions")
     def versions(code: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1289,7 +1802,7 @@ def create_app(settings: Settings) -> FastAPI:
         f = db.get(m.Flow, v.flow_id)
         env = db.get(m.Environment, r.environment_id) if r.environment_id else None
         target = env.code if env else "publish"
-        notify(engine, org_id=user.org_id, event=event, env_code=env.code if env else None, flow_code=f.code, dedupe_key=f"approval:{r.id}:{r.status}",
+        notify(store_engine, org_id=user.org_id, event=event, env_code=env.code if env else None, flow_code=f.code, dedupe_key=f"approval:{r.id}:{r.status}",
                payload=simple_payload(event, "info", f"{title}: {f.code} v{v.version} -> {target}",
                                       [["Integration", f"{f.code} v{v.version}"], ["Action" if not env else "Environment", target], ["Requested by", db.get(m.User, r.requested_by).email],
                                        ["Status", r.status], ["Approvals", f"{db.scalar(select(func.count()).select_from(m.ApprovalDecision).where(m.ApprovalDecision.request_id == r.id, m.ApprovalDecision.decision == 'APPROVE'))}/{r.required_approvals}"]],
@@ -1498,11 +2011,14 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/v1/executions")
     def list_executions(limit: int = 50, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
         envs = {e.code: e for e in db.scalars(select(m.Environment).where(m.Environment.org_id == user.org_id))}
+        agents = {a.id: a.name for a in db.scalars(select(m.SecureAgent).where(m.SecureAgent.org_id == user.org_id))}
+        scopes = [e for (e,) in db.execute(select(m.UserRoleAssignment.environment_id).join(m.RolePermission, m.RolePermission.role_id == m.UserRoleAssignment.role_id)
+                                           .where(m.UserRoleAssignment.user_id == user.id, m.RolePermission.permission_code == "execution.read")).all()]  # once, not per row
         out = []
         for r in exec_store().list_runs(user.org_id, min(max(limit, 1), 200)):
             e = envs.get(r["environment_code"])
-            if e and allowed(db, user, "execution.read", e.id):
-                out.append({"id": r["id"], "flow": r["flow_code"], "version": r["flow_version"],
+            if e and any(s is None or s == e.id for s in scopes):
+                out.append({"agent": agents.get(r.get("agent_id")), "id": r["id"], "flow": r["flow_code"], "version": r["flow_version"],
                             "status": r["status"], "environment": e.code, "started_at": r["started_at"],
                             "finished_at": r["finished_at"]})
         return {"items": out}
@@ -1513,7 +2029,11 @@ def create_app(settings: Settings) -> FastAPI:
         run = store.run_info(run_id)
         env = run_env(db, user, run)
         require(db, user, "execution.read", env)
-        return {"id": run_id, "flow": run["flow_code"], "version": run["flow_version"], "status": run["status"],
+        if run.get("agent_id") and agent_exec.sweep(store_engine, store, stale_seconds=settings.agent_run_stale_seconds, run_id=run_id):
+            notify_execution_finished(store_engine, store, run_id, settings.public_url)  # an agent that went silent: failed here, resumable with Retry
+            run = store.run_info(run_id)
+        ag = db.get(m.SecureAgent, run["agent_id"]) if run.get("agent_id") else None
+        return {"agent": {"id": ag.id, "name": ag.name} if ag else None, "id": run_id, "flow": run["flow_code"], "version": run["flow_version"], "status": run["status"],
                 "environment": env.code, "error": run["error"], "started_at": run["started_at"],
                 "finished_at": run["finished_at"],
                 # a request is "pending" only while a worker has yet to act on it
@@ -1533,7 +2053,8 @@ def create_app(settings: Settings) -> FastAPI:
             items.append({**{k: e[k] for k in ("target_id", "node_id", "record_key", "field", "code",
                                                "severity", "message", "chunk_seq")},
                           "payload": p if full else mask_payload(p)})
-        return {"items": items, "payload_masked": not full}
+        run = store.run_info(run_id)
+        return {"items": items, "payload_masked": not full, "on_agent": bool(run and run.get("agent_id"))}
 
     TERMINAL = ("SUCCEEDED", "FAILED", "PARTIAL_SUCCESS", "CANCELLED")
 
@@ -1856,7 +2377,7 @@ def create_app(settings: Settings) -> FastAPI:
         return {"id": run_id, "status": exec_store().run_info(run_id)["status"]}
 
     # ------------------------------------------------------------------ notifications
-    dispatcher = Dispatcher(engine, settings.secrets, allow_private=settings.allow_private_destinations,
+    dispatcher = Dispatcher(store_engine, settings.secrets, allow_private=settings.allow_private_destinations,
                             allow_http=settings.allow_http_destinations, base_url=settings.public_url)
     test_hits: dict[str, deque] = defaultdict(deque)
     SETTINGS_KEYS = {"email": {"host", "port", "security", "username", "from", "to"}, "teams": set(), "webhook": set()}
@@ -2122,7 +2643,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     # ------------------------------------------------------------------ Secure Agents
     if settings.agent_signing_key:
-        gateway = AgentGateway(engine, settings.agent_signing_key, min_version=settings.agent_min_version)
+        gateway = AgentGateway(store_engine, settings.agent_signing_key, min_version=settings.agent_min_version)
         set_gateway(gateway)
     agent_hits: dict[str, deque] = defaultdict(deque)
 
@@ -2222,7 +2743,8 @@ def create_app(settings: Settings) -> FastAPI:
                 ag = db.get(m.SecureAgent, a.id)
                 ag.last_heartbeat = _naive_now()
                 ag.version, ag.hostname, ag.platform = str(d.get("version", ""))[:32], str(d.get("hostname", ""))[:200], str(d.get("platform", ""))[:100]
-                ag.info = {k: d.get(k) for k in ("active_rpcs", "sessions", "uptime_s", "allowed_types", "policy_digest", "allowed_hosts_count", "allowed_dirs_count")
+                ag.info = {k: d.get(k) for k in ("active_rpcs", "sessions", "uptime_s", "allowed_types", "policy_digest", "allowed_hosts_count", "allowed_dirs_count",
+                                                 "allow_execution", "active_runs", "run_capacity", "reports_error_messages")
                            if isinstance(d.get(k), (int, str, list))}
                 age = (_naive_now() - (ag.key_rotated_at or ag.created_at)).days
                 db.commit()
@@ -2274,6 +2796,74 @@ def create_app(settings: Settings) -> FastAPI:
                 db.commit()
                 return {"accepted": n == 1}  # a result for an expired/cancelled instruction is ignored
         return await run_in_threadpool(work)
+
+    @app.post("/api/v1/agent/run-report")
+    async def agent_run_report(request: Request):
+        """Signed progress report from an agent that is running an execution ENTIRELY on its side. Carries statuses, counters and error
+        codes with counts: never a record, a record key or a message taken from the data. The reply carries any pause/cancel request."""
+        from fastapi.concurrency import run_in_threadpool
+        a, d = await _agent_request(request)
+        run_id = str(d.get("run_id", ""))
+
+        def work():
+            store = exec_store()
+            run = store.run_info(run_id)
+            if not run or run.get("org_id") != a.org_id or run.get("agent_id") != a.id:
+                raise err(404, "NOT_FOUND", "unknown run")
+            try:
+                return agent_exec.apply_report(store, run, d)
+            except agent_exec.AgentExecError as e:
+                raise err(422, e.code, e.message)
+        res = await run_in_threadpool(work)
+        if res.get("started"):
+            notify_execution_started(store_engine, exec_store(), run_id, settings.public_url)
+        if res.get("finished"):
+            notify_execution_finished(store_engine, exec_store(), run_id, settings.public_url)
+        return {"accepted": res["accepted"], "control": res.get("control")}
+
+    @app.get("/api/v1/environments/{code}/agent-execution")
+    def get_agent_execution(code: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        env = env_by_code(db, user, code)
+        require_any(db, user, "flow.read")
+        aid = agent_exec.agent_for(env)
+        ag = db.get(m.SecureAgent, aid) if aid else None
+        return {"environment": env.code, "enabled": bool(ag), "agent": {"id": ag.id, "name": ag.name, "online": bool(ag.last_heartbeat and (_naive_now() - ag.last_heartbeat).total_seconds() <= 60),
+                                                                          "allows_execution": bool((ag.info or {}).get("allow_execution"))} if ag else None,
+                "can_manage": allowed(db, user, "env.manage", env.id)}
+
+    @app.put("/api/v1/environments/{code}/agent-execution")
+    def set_agent_execution(code: str, body: AgentExecIn, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Run this environment's executions entirely on a Secure Agent. Needs the administrator's choice AND the agent's own local consent."""
+        env = env_by_code(db, user, code)
+        require(db, user, "env.manage", env)
+        ag = db.get(m.SecureAgent, body.agent_id)
+        if not ag or ag.org_id != user.org_id:
+            raise err(404, "NOT_FOUND", "agent not found")
+        if ag.status != "ACTIVE":
+            raise err(409, "AGENT_REVOKED", "that Secure Agent has been revoked")
+        if not (ag.info or {}).get("allow_execution"):
+            raise err(409, "AGENT_NOT_ENABLED", "that agent has not enabled whole executions in its own configuration (agent.json: \"allow_execution\": true), or has not reported yet")
+        try:
+            agent_exec.ensure_capable(ag)
+        except agent_exec.AgentExecError as e:
+            raise err(409, e.code, e.message)
+        env.execution_policy = {**(env.execution_policy or {}), "agent_execution": {"agent_id": ag.id}}
+        audit(db, user, "env.agent_execution_set", "environment", env.code, env=env.code, agent=ag.name)
+        db.commit()
+        return get_agent_execution(code, user, db)
+
+    @app.delete("/api/v1/environments/{code}/agent-execution")
+    def clear_agent_execution(code: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        env = env_by_code(db, user, code)
+        require(db, user, "env.manage", env)
+        pol = dict(env.execution_policy or {})
+        if "agent_execution" not in pol:
+            raise err(404, "NOT_FOUND", "this environment does not run executions on an agent")
+        pol.pop("agent_execution")
+        env.execution_policy = pol
+        audit(db, user, "env.agent_execution_cleared", "environment", env.code, env=env.code)
+        db.commit()
+        return get_agent_execution(code, user, db)
 
     @app.post("/api/v1/agent/rotate")
     async def agent_rotate(request: Request):
@@ -2379,9 +2969,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     def _worker_rows() -> list:
         """Registered workers. The table is created by the first worker/queue that uses it, so before that: none."""
-        if not inspect(engine).has_table(workers_table.name):
+        if not inspect(store_engine).has_table(workers_table.name):
             return []
-        with engine.begin() as c:
+        with store_engine.begin() as c:
             return c.execute(select(workers_table)).mappings().all()
 
     @app.get("/api/v1/system/workers")
@@ -2403,6 +2993,9 @@ def create_app(settings: Settings) -> FastAPI:
         admin permissions. A section the caller cannot see is null (not zero), so the UI can hide it."""
         hours = min(max(hours, 1), 24 * 90)
         until = _naive_now()
+        ttl = settings.dashboard_cache_seconds
+        if ttl > 0:  # whole-bucket timestamps so concurrent callers share one window (and one cache entry)
+            until = datetime.fromtimestamp((until.replace(tzinfo=timezone.utc).timestamp() // ttl) * ttl, timezone.utc).replace(tzinfo=None)
         since = until - timedelta(hours=hours)
         envs = [e for e in db.scalars(select(m.Environment).where(m.Environment.org_id == user.org_id).order_by(m.Environment.code))]
         if environment:
@@ -2414,18 +3007,34 @@ def create_app(settings: Settings) -> FastAPI:
         store = exec_store()
         out: dict = {"window_hours": hours, "since": since, "until": until, "environments": [e.code for e in visible]}
 
-        rows, truncated = store.runs_since(user.org_id, since, codes)
-        runs_part = dash.summarise(rows, since=since, until=until)
-        terr = store.target_errors([f["id"] for f in runs_part["recent_failures"] if not f["error"]])
-        for f in runs_part["recent_failures"]:
-            f["error"] = f["error"] or terr.get(f["id"], "")[:200]
-        runs_part["truncated"] = truncated  # True => only the newest 5000 runs in the window were counted
-        runs_part["records"] = store.record_totals(user.org_id, since, codes)
-        act = store.active_runs(user.org_id, codes)
-        runs_part["active"] = {"count": len(act), "queued": sum(a["status"] == "QUEUED" for a in act),
-                               "running": sum(a["status"] == "RUNNING" for a in act),
-                               "paused": sum(a["status"] == "PAUSED" for a in act),
-                               "oldest_seconds": int(max(((until - a["started_at"]).total_seconds() for a in act if a["started_at"]), default=0))}
+        def compute_runs() -> dict:
+            rows, truncated = store.runs_since(user.org_id, since, codes)
+            runs_part = dash.summarise(rows, since=since, until=until)
+            terr = store.target_errors([f["id"] for f in runs_part["recent_failures"] if not f["error"]])
+            for f in runs_part["recent_failures"]:
+                f["error"] = f["error"] or terr.get(f["id"], "")[:200]
+            runs_part["truncated"] = truncated  # True => only the newest 5000 runs in the window were counted
+            runs_part["records"] = store.record_totals(user.org_id, since, codes)
+            act = store.active_runs(user.org_id, codes)
+            runs_part["active"] = {"count": len(act), "queued": sum(a["status"] == "QUEUED" for a in act),
+                                   "running": sum(a["status"] == "RUNNING" for a in act),
+                                   "paused": sum(a["status"] == "PAUSED" for a in act),
+                                   "oldest_seconds": int(max(((until - a["started_at"]).total_seconds() for a in act if a["started_at"]), default=0))}
+            return runs_part
+
+        if ttl > 0:  # the expensive part (up to 5000 runs aggregated in Python); keyed by who-can-see-what, never by user identity beyond that
+            key = (user.org_id, hours, tuple(codes), until)
+            hit = _dash_cache.get(key)
+            if hit is None:
+                with _dash_lock:  # single flight: when a bucket expires one caller computes and the others wait for its result instead of all recomputing
+                    hit = _dash_cache.get(key)
+                    if hit is None:
+                        hit = _dash_cache[key] = compute_runs()
+                        for k in [k for k in _dash_cache if k[3] < until - timedelta(seconds=max(ttl * 3, 30))]:
+                            _dash_cache.pop(k, None)
+            runs_part = copy.deepcopy(hit)
+        else:
+            runs_part = compute_runs()
         out["runs"] = runs_part
 
         # schedules (only ones in visible environments)
@@ -2526,6 +3135,255 @@ def create_app(settings: Settings) -> FastAPI:
                 o["state"] = "SUPERSEDED"  # replaced by a newer install; only the newest one is ever in force
         return {"items": out}
 
+    # ------------------------------------------------------------------ artifact storage
+    @app.get("/api/v1/system/storage")
+    def storage_info(user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Which artifact backend this installation uses (local directory or S3-compatible object store). Never returns credentials."""
+        require(db, user, "env.manage")
+        st = get_store()
+        return getattr(st, "describe", lambda: {"backend": type(st).__name__})()
+
+    @app.post("/api/v1/system/storage/check")
+    def storage_check(user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Writes, reads back and deletes one small probe object, so a broken bucket/permission/endpoint is found before a run needs it."""
+        require(db, user, "env.manage")
+        st = get_store()
+        res = getattr(st, "check", lambda: {"ok": False, "error": "this backend has no probe"})()
+        audit(db, user, "storage.check", "storage", "", ok=bool(res.get("ok")), backend=getattr(st, "describe", lambda: {})().get("backend"))
+        db.commit()
+        return {**getattr(st, "describe", lambda: {})(), **res}
+
+    # ------------------------------------------------------------------ files
+    upload_hits: dict[str, deque] = defaultdict(deque)
+
+    def _jsonable(v: Any) -> Any:
+        if v is None or isinstance(v, (bool, int, float, str)):
+            return v
+        if isinstance(v, (datetime,)) or hasattr(v, "isoformat"):
+            return v.isoformat()
+        if isinstance(v, (bytes, bytearray)):
+            return f"<{len(v)} bytes>"
+        return str(v)
+
+    def _file_load(db: Session, user: m.User, fid: str) -> tuple[m.ManagedFile, m.Environment]:
+        f = db.get(m.ManagedFile, fid)
+        env = db.get(m.Environment, f.environment_id) if f else None
+        if not f or f.org_id != user.org_id or not env:
+            raise err(404, "NOT_FOUND", "file not found")
+        return f, env
+
+    def _file_view(db: Session, f: m.ManagedFile, env_code: str, names: dict, detail: bool = False) -> dict:
+        d = f.detected or {}
+        ver = db.scalar(select(func.count()).select_from(m.ManagedFile).where(m.ManagedFile.org_id == f.org_id, m.ManagedFile.environment_id == f.environment_id,
+                                                                              m.ManagedFile.name == f.name, m.ManagedFile.uploaded_at <= f.uploaded_at)) or 1
+        out = {"id": f.id, "name": f.name, "description": f.description, "environment": env_code, "file_type": f.file_type, "size_bytes": f.size_bytes, "sha256": f.sha256,
+               "uploaded_by": names.get(f.uploaded_by, "?"), "uploaded_at": f.uploaded_at, "status": f.status, "scan_status": f.scan_status, "scan_detail": f.scan_detail,
+               "retention_days": f.retention_days, "expires_at": f.expires_at, "version": ver, "row_count": d.get("row_count"), "row_count_exact": d.get("row_count_exact"),
+               "columns": len(d.get("columns") or []), "problems": d.get("problems") or [], "warnings": d.get("warnings") or []}
+        if detail:
+            out.update(detected=d, options=f.options or {}, object_ref=f.name, object_ref_exact="#" + f.id)
+        return out
+
+    @app.get("/api/v1/files/settings")
+    def file_settings(user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        require_any(db, user, "file.read")
+        return settings.files.public()
+
+    @app.post("/api/v1/files", status_code=201)
+    def upload_file(environment: str = Form(...), file: UploadFile = File(...), description: str = Form(""), retention_days: Optional[int] = Form(None),
+                    options: str = Form(""), user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        env = env_by_code(db, user, environment)
+        require(db, user, "file.upload", env)
+        q, now = upload_hits[user.id], time.time()
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= settings.uploads_per_minute:
+            raise err(429, "RATE_LIMITED", "too many uploads; wait a moment")
+        q.append(now)
+        try:
+            ov = json.loads(options) if options.strip() else {}
+            if not isinstance(ov, dict):
+                raise ValueError
+        except ValueError:
+            raise err(422, "INVALID_OPTIONS", "options must be a JSON object")
+        d = fsvc.tmp_dir()
+        path = os.path.join(d, "upload")
+        try:
+            size = 0
+            with open(path, "wb") as out:  # streamed in blocks with a hard cap, whatever the client declared
+                while True:
+                    block = file.file.read(1 << 20)
+                    if not block:
+                        break
+                    size += len(block)
+                    if size > settings.files.max_bytes:
+                        raise err(413, "TOO_LARGE", f"the upload exceeds the limit of {settings.files.max_bytes / (1 << 20):.0f} MB")
+                    out.write(block)
+            try:
+                row = fsvc.ingest(db, get_store(), org_id=user.org_id, env=env, user_id=user.id, tmp_path=path, display_name=file.filename or "", description=description,
+                                  retention_days=retention_days, options=ov, settings=settings.files)
+            except fvalid.FileRejected as e:
+                audit(db, user, "file.rejected", "file", "", env=env.code, reason=e.code)  # the reason code only: never the content or the client's name
+                db.commit()
+                raise err(415 if e.code in ("UNSUPPORTED_TYPE",) else 413 if e.code == "TOO_LARGE" else 422, "FILE_" + e.code, e.message)
+            except ArtifactError as e:
+                raise err(503, "STORAGE_ERROR", str(e)[:200])
+            audit(db, user, "file.upload", "file", row.id, env=env.code, name=row.name, size=row.size_bytes, sha256=row.sha256, type=row.file_type, status=row.status, scan=row.scan_status)
+            db.commit()
+            return _file_view(db, row, env.code, {user.id: user.email}, True)
+        finally:
+            file.file.close()
+            shutil.rmtree(d, ignore_errors=True)
+
+    @app.get("/api/v1/files")
+    def list_files(environment: Optional[str] = None, q: Optional[str] = None, status: Optional[str] = None, type: Optional[str] = None, sort: str = "uploaded_at",
+                   order: str = "desc", limit: int = 50, offset: int = 0, include_deleted: bool = False, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        envs = {e.id: e for e in db.scalars(select(m.Environment).where(m.Environment.org_id == user.org_id)) if allowed(db, user, "file.read", e.id)}
+        if environment:
+            envs = {i: e for i, e in envs.items() if e.code == environment}
+        if sort not in fsvc.SORTS or order not in ("asc", "desc"):
+            raise err(422, "INVALID", "sort must be one of " + ", ".join(fsvc.SORTS) + " and order asc|desc")
+        qq = select(m.ManagedFile).where(m.ManagedFile.org_id == user.org_id, m.ManagedFile.environment_id.in_(list(envs)))
+        if not include_deleted:
+            qq = qq.where(m.ManagedFile.status.notin_(("DELETED", "EXPIRED")))
+        if status:
+            qq = qq.where(m.ManagedFile.status == status.upper())
+        if type:
+            qq = qq.where(m.ManagedFile.file_type == type.lower())
+        if q:
+            qq = qq.where(m.ManagedFile.name.ilike("%" + q[:100].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
+        total = db.scalar(select(func.count()).select_from(qq.subquery())) or 0
+        col = fsvc.SORTS[sort]
+        rows = db.scalars(qq.order_by(col.desc() if order == "desc" else col.asc(), m.ManagedFile.id).limit(max(1, min(limit, 200))).offset(max(0, offset))).all()
+        names = {u.id: u.email for u in db.scalars(select(m.User).where(m.User.org_id == user.org_id))}
+        return {"items": [_file_view(db, f, envs[f.environment_id].code, names) for f in rows], "total": total, "limit": limit, "offset": offset}
+
+    @app.get("/api/v1/files/{fid}")
+    def get_file_meta(fid: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        f, env = _file_load(db, user, fid)
+        require(db, user, "file.read", env)
+        names = {u.id: u.email for u in db.scalars(select(m.User).where(m.User.org_id == user.org_id))}
+        return _file_view(db, f, env.code, names, True)
+
+    @app.get("/api/v1/files/{fid}/preview")
+    def preview_file(fid: str, rows: int = 50, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        f, env = _file_load(db, user, fid)
+        require(db, user, "data.preview", env)  # real data: the same environment-scoped permission as flow previews
+        if f.status in ("DELETED", "EXPIRED", "QUARANTINED"):
+            raise err(409, "FILE_UNAVAILABLE", f"the file is {f.status.lower()}")
+        n = max(1, min(rows, 200))
+        out = []
+        try:
+            with fsvc.local_copy(get_store(), f) as p:
+                for r in file_readers.iter_rows(p, fsvc.effective_options(f)):
+                    out.append({k: _jsonable(v) for k, v in r.items()})
+                    if len(out) >= n:
+                        break
+        except ArtifactError as e:
+            raise err(503, "STORAGE_ERROR", str(e)[:200])
+        except Exception as e:  # noqa: BLE001 - a file that parsed at upload but not with the current options
+            raise err(422, "PREVIEW_FAILED", f"the file could not be read with its current options ({type(e).__name__})")
+        audit(db, user, "file.preview", "file", f.id, env=env.code, rows=len(out))
+        db.commit()
+        return {"columns": [c["name"] for c in (f.detected or {}).get("columns", [])], "rows": out, "truncated": (f.detected or {}).get("row_count") is None or len(out) < ((f.detected or {}).get("row_count") or 0)}
+
+    @app.get("/api/v1/files/{fid}/download")
+    def download_file(fid: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        from starlette.background import BackgroundTask
+        f, env = _file_load(db, user, fid)
+        require(db, user, "file.download", env)
+        if f.status in ("DELETED", "EXPIRED", "QUARANTINED"):
+            raise err(409, "FILE_UNAVAILABLE", f"the file is {f.status.lower()}")
+        d = fsvc.tmp_dir()
+        path = os.path.join(d, "data")
+        try:
+            get_store().get_file(f.object_key, path, verify_sha256=f.sha256)  # integrity checked BEFORE a single byte is sent
+        except ArtifactError as e:
+            shutil.rmtree(d, ignore_errors=True)
+            raise err(503 if "integrity" not in str(e) else 502, "STORAGE_ERROR" if "integrity" not in str(e) else "INTEGRITY", str(e)[:200])
+        audit(db, user, "file.download", "file", f.id, env=env.code, name=f.name, bytes=f.size_bytes)
+        db.commit()
+
+        def blocks():
+            with open(path, "rb") as fh:
+                for b in iter(lambda: fh.read(1 << 20), b""):
+                    yield b
+        ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", f.name) or "download"
+        from urllib.parse import quote
+        headers = {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(f.name)}", "Content-Length": str(os.path.getsize(path)),
+                   "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; sandbox",
+                   "X-UDI-SHA256": f.sha256}
+        return StreamingResponse(blocks(), media_type="application/octet-stream", headers=headers, background=BackgroundTask(shutil.rmtree, d, True))
+
+    @app.patch("/api/v1/files/{fid}")
+    def update_file(fid: str, body: FileOptionsIn, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        f, env = _file_load(db, user, fid)
+        require(db, user, "file.upload", env)
+        if f.status in ("DELETED", "EXPIRED"):
+            raise err(409, "FILE_UNAVAILABLE", f"the file is {f.status.lower()}")
+        if body.description is not None:
+            f.description = body.description.strip()
+        if body.retention_days is not None:
+            if body.retention_days > settings.files.retention_max_days:
+                raise err(422, "BAD_RETENTION", f"retention is limited to {settings.files.retention_max_days} days")
+            f.retention_days, f.expires_at = body.retention_days, f.uploaded_at + timedelta(days=body.retention_days)
+        if body.options is not None:
+            ov = body.options
+            bad = [k for k in ov if k not in fsvc.OVERRIDE_KEYS or k == "file_type"]
+            if bad:
+                raise err(422, "INVALID_OPTIONS", "unknown option(s): " + ", ".join(sorted(bad)))
+            import codecs
+            if ov.get("encoding"):
+                try:
+                    codecs.lookup(str(ov["encoding"]))
+                except LookupError:
+                    raise err(422, "INVALID_OPTIONS", f"unknown encoding '{ov['encoding']}'")
+            if ov.get("delimiter") is not None and (not isinstance(ov["delimiter"], str) or len(ov["delimiter"].replace("\\t", "\t")) != 1):
+                raise err(422, "INVALID_OPTIONS", "the delimiter must be a single character")
+            if ov.get("null_tokens") is not None and (not isinstance(ov["null_tokens"], list) or len(ov["null_tokens"]) > 20 or not all(isinstance(x, str) and len(x) <= 30 for x in ov["null_tokens"])):
+                raise err(422, "INVALID_OPTIONS", "null_tokens must be a list of at most 20 short strings")
+            if ov.get("has_header") is not None and not isinstance(ov["has_header"], bool):
+                raise err(422, "INVALID_OPTIONS", "has_header must be true or false")
+            try:
+                fsvc.redetect(db, get_store(), f, ov)
+            except fvalid.FileRejected as e:
+                raise err(422, "FILE_" + e.code, e.message)
+            except ArtifactError as e:
+                raise err(503, "STORAGE_ERROR", str(e)[:200])
+        audit(db, user, "file.update", "file", f.id, env=env.code, options=sorted((body.options or {}).keys()), retention_days=body.retention_days)
+        db.commit()
+        names = {u.id: u.email for u in db.scalars(select(m.User).where(m.User.org_id == user.org_id))}
+        return _file_view(db, f, env.code, names, True)
+
+    @app.post("/api/v1/files/{fid}/rescan")
+    def rescan_file(fid: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        f, env = _file_load(db, user, fid)
+        require(db, user, "file.upload", env)
+        if f.status in ("DELETED", "EXPIRED"):
+            raise err(409, "FILE_UNAVAILABLE", f"the file is {f.status.lower()}")
+        try:
+            fsvc.rescan(db, get_store(), f, settings.files)
+        except ArtifactError as e:
+            raise err(503, "STORAGE_ERROR", str(e)[:200])
+        audit(db, user, "file.rescan", "file", f.id, env=env.code, scan=f.scan_status, status=f.status)
+        db.commit()
+        names = {u.id: u.email for u in db.scalars(select(m.User).where(m.User.org_id == user.org_id))}
+        return _file_view(db, f, env.code, names, True)
+
+    @app.delete("/api/v1/files/{fid}")
+    def delete_file(fid: str, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        f, env = _file_load(db, user, fid)
+        require(db, user, "file.delete", env)
+        if f.status in ("DELETED", "EXPIRED"):
+            raise err(409, "FILE_UNAVAILABLE", f"the file is already {f.status.lower()}")
+        try:
+            fsvc.delete(db, get_store(), f)
+        except ArtifactError as e:
+            raise err(503, "STORAGE_ERROR", str(e)[:200])
+        audit(db, user, "file.delete", "file", f.id, env=env.code, name=f.name, sha256=f.sha256)
+        db.commit()
+        return {"id": f.id, "status": f.status}
+
     # ------------------------------------------------------------------ audit
     @app.get("/api/v1/audit")
     def audit_log(action: Optional[str] = None, limit: int = 100, user: m.User = Depends(current_user),
@@ -2541,6 +3399,18 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/healthz")
     def health():
+        """Liveness: the process is up. Deliberately does not touch the database (a database outage must not make an orchestrator restart healthy API processes)."""
         return {"status": "ok"}
+
+    @app.get("/readyz")
+    def ready():
+        """Readiness: this process can serve requests, i.e. the database answers. Unauthenticated, and says nothing about WHY it is not ready (the log has the detail)."""
+        try:
+            with engine.connect() as c:
+                c.exec_driver_sql("SELECT 1")
+        except Exception:  # noqa: BLE001
+            log_ready.warning("readiness check failed: database unreachable", exc_info=True)
+            return JSONResponse({"status": "unavailable"}, status_code=503)
+        return {"status": "ready"}
 
     return app

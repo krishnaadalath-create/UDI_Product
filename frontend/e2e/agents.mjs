@@ -9,7 +9,7 @@ const errs = []; page.on("pageerror", (e) => errs.push(e.message)); page.on("dia
 const step = (s) => console.log("•", s);
 const env = { ...process.env, PYTHONPATH: CFG.backend, UDI_AGENT_SECRET_CRM_TOKEN: CFG.token };
 await page.goto("http://localhost:5173/");
-await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-admin-password-1");
+await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-zebra-orbit-pass-1");
 await page.getByRole("button", { name: "Sign in" }).click();
 
 async function openEnvs(sec) {

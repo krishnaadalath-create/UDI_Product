@@ -1,12 +1,13 @@
 import { useState, type FormEvent } from "react";
-import { api, setToken } from "../api";
+import { api, setToken, type SessionRow } from "../api";
 import { useAuth } from "../auth";
-import { ErrorBanner } from "../components/ui";
+import { ErrorBanner, fmtTime, useLoad } from "../components/ui";
 
 export function AccountPage() {
   const { me } = useAuth();
   const [cur, setCur] = useState(""); const [next, setNext] = useState(""); const [again, setAgain] = useState("");
   const [err, setErr] = useState<string | null>(null); const [ok, setOk] = useState(false);
+  const sessions = useLoad(() => api<{ items: SessionRow[] }>("/auth/sessions"), []);
   async function submit(e: FormEvent) {
     e.preventDefault(); setErr(null); setOk(false);
     if (next !== again) { setErr("The two new passwords do not match."); return; }
@@ -28,6 +29,14 @@ export function AccountPage() {
         <label>Repeat new password<input type="password" autoComplete="new-password" required value={again} onChange={(e) => setAgain(e.target.value)} /></label>
         <button className="primary">Change password</button>
       </form>
+      <section className="card" aria-label="Active sessions">
+        <div className="row"><h2>Where you are signed in</h2><div className="grow" />
+          {(sessions.data?.items.length ?? 0) > 1 && <button className="danger-outline" onClick={() => api("/auth/sessions/revoke-others", { method: "POST" }).then(sessions.reload).catch((x) => setErr((x as Error).message))}>Sign out everywhere else</button>}</div>
+        <table className="small"><thead><tr><th>Started</th><th>Last active</th><th>From</th><th>Method</th><th /></tr></thead>
+          <tbody>{sessions.data?.items.map((s) => (
+            <tr key={s.id}><td>{fmtTime(s.created_at)}</td><td>{fmtTime(s.last_seen_at)}</td><td>{s.ip}<br /><span className="muted">{s.user_agent.slice(0, 60)}</span></td><td>{s.method}</td>
+              <td>{s.current ? <span className="badge ok">THIS DEVICE</span> : <button onClick={() => api(`/auth/sessions/${s.id}`, { method: "DELETE" }).then(sessions.reload).catch((x) => setErr((x as Error).message))}>Sign out</button>}</td></tr>))}</tbody></table>
+      </section>
     </div>
   );
 }

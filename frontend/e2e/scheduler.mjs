@@ -13,7 +13,7 @@ async function session(email, pw) {
   await page.getByRole("heading", { name: "Schedules" }).waitFor();
   return page;
 }
-const page = await session("admin@acme.com", "mp-admin-password-1");
+const page = await session("admin@acme.com", "mp-zebra-orbit-pass-1");
 await page.getByText("No schedules yet").waitFor(); step("empty state shown for a fresh install: true");
 await page.getByRole("button", { name: "New schedule" }).click();
 const form = page.locator("form.card").first();
@@ -71,7 +71,7 @@ await page.getByRole("button", { name: "I have saved it" }).click();
 step("token no longer on the page after dismissing: " + !(await page.content()).includes(token));
 console.log("TOKEN=" + token);
 // viewer
-const v = await session("viewer@acme.com", "viewer-password-1");
+const v = await session("viewer@acme.com", "quartz-meadow-pass-9");
 step("viewer sees New schedule: " + (await v.getByRole("button", { name: "New schedule" }).count() > 0) + ", Run now: " + (await v.getByRole("button", { name: "Run now" }).count() > 0) + ", API triggers section: " + (await v.getByText("API triggers").count() > 0));
 await v.getByRole("cell", { name: /every-minute/ }).waitFor(); step("viewer can read the schedule list: true; Run now buttons: " + await v.getByRole("button", { name: "Run now" }).count() + ", Edit/Pause/Delete: " + await v.getByRole("button", { name: /^(Edit|Pause|Delete)$/ }).count());
 console.log(errs.length ? "PAGE ERRORS: " + errs.join(" | ") : "no page errors");

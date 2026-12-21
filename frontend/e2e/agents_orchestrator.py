@@ -21,7 +21,7 @@ def h(r):
 rest = FakeApi(h)
 signing, _ = P.generate_keypair()
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'a.db').as_posix()}", "UDI_JWT_SECRET": "ag-secret-" * 5, "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(),
-       "UDI_ADMIN_PASSWORD": "mp-admin-password-1", "UDI_API_URL": "http://127.0.0.1:8015", "UDI_INLINE_WORKER": "1", "UDI_AGENT_SIGNING_KEY": signing, "PYTHONUNBUFFERED": "1"}
+       "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1", "UDI_API_URL": "http://127.0.0.1:8015", "UDI_INLINE_WORKER": "1", "UDI_AGENT_SIGNING_KEY": signing, "PYTHONUNBUFFERED": "1"}
 env.pop("UDI_ALLOW_LOOPBACK_CONNECTORS", None); env.pop("UDI_ALLOW_HTTP_CONNECTORS", None)
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head"); sh("udi.platform.bootstrap", "acme", "Acme", "admin@acme.com")

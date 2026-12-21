@@ -7,7 +7,7 @@ SP = Path(sys.argv[1]); BACKEND = Path(sys.argv[2]); FRONT = Path(sys.argv[3])
 import cryptography.fernet as F
 work = SP / "sg"; work.mkdir(exist_ok=True)
 for f in work.glob("s.db*"): f.unlink()
-PW = "mp-admin-password-1"
+PW = "mp-zebra-orbit-pass-1"
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 's.db').as_posix()}", "UDI_JWT_SECRET": "sg-secret-" * 5, "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(),
        "UDI_ADMIN_PASSWORD": PW, "UDI_API_URL": "http://127.0.0.1:8022", "UDI_INLINE_WORKER": "1", "PYTHONUNBUFFERED": "1"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)

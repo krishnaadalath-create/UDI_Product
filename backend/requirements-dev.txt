@@ -1,0 +1,8 @@
+# Development, test and CI tooling (NOT installed in the production image).
+-r requirements.txt
+pytest>=8
+moto[s3,server]>=5  # an independent S3 implementation served over real HTTP, for the object-store tests
+psutil>=5.9         # perf/ benchmarks
+pip-audit           # scripts/security_scan.py
+bandit              # scripts/security_scan.py
+pyflakes

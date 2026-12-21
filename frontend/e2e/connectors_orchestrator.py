@@ -24,7 +24,7 @@ def h(r):
 rest = FakeApi(h); sftp = FakeSftp(root)
 import cryptography.fernet as F
 env = {**os.environ, "UDI_DATABASE_URL": f"sqlite:///{(work / 'c.db').as_posix()}", "UDI_JWT_SECRET": "cn-secret-" * 5, "UDI_SECRETS_KEY": F.Fernet.generate_key().decode(),
-       "UDI_ADMIN_PASSWORD": "mp-admin-password-1", "UDI_API_URL": "http://127.0.0.1:8014", "UDI_POLL_SECONDS": "0.3",
+       "UDI_ADMIN_PASSWORD": "mp-zebra-orbit-pass-1", "UDI_API_URL": "http://127.0.0.1:8014", "UDI_POLL_SECONDS": "0.3",
        "UDI_ALLOW_LOOPBACK_CONNECTORS": "1", "UDI_ALLOW_HTTP_CONNECTORS": "1", "PYTHONUNBUFFERED": "1"}
 def sh(*a): subprocess.run([sys.executable, "-m", *a], cwd=BACKEND, env=env, check=True, capture_output=True)
 sh("alembic", "upgrade", "head"); sh("udi.platform.bootstrap", "acme", "Acme", "admin@acme.com")

@@ -1,0 +1,50 @@
+# Rendered by the nginx image's template step: only ${API_UPSTREAM} and ${UPLOAD_MAX_BODY} are substituted (nginx's own $variables are left alone).
+map $http_x_forwarded_proto $hsts { default ""; https "max-age=31536000; includeSubDomains"; }   # an empty add_header value is not sent
+
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+    server_tokens off;
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    # Uploads are streamed to the API (not buffered to disk here); the API enforces its own limit (UDI_UPLOAD_MAX_MB) and refuses a body without Content-Length.
+    client_max_body_size ${UPLOAD_MAX_BODY};
+
+    location = /nginx-health { access_log off; default_type text/plain; return 200 "ok\n"; }
+
+    # Liveness/readiness of the API, reachable on the public address for load balancers and monitors (they say nothing beyond ok / ready / unavailable).
+    location = /healthz { proxy_pass http://${API_UPSTREAM}; proxy_set_header Host $http_host; access_log off; }
+    location = /readyz  { proxy_pass http://${API_UPSTREAM}; proxy_set_header Host $http_host; access_log off; }
+
+    # The API. The browser's Host header MUST reach it unchanged: the API refuses state-changing requests whose Origin differs from Host (cross-site request defence)
+    # and single sign-on builds its redirect address from it. The API sends its own security headers; do not add any here (add_header in a location replaces inherited ones).
+    location /api/ {
+        proxy_pass http://${API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # Fingerprinted build assets never change.
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # Everything else is the single-page app; index.html itself must never be cached (it names the current assets).
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+        try_files $uri /index.html;
+    }
+}

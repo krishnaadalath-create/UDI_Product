@@ -38,7 +38,7 @@ from udi.sdk import (Capabilities, ConnectionConfig, Connector, ConnectorError, 
                      WriteResult)
 from udi.sdk.egress import EgressDenied, get_policy
 
-FORMATS = {".csv": "csv", ".tsv": "tsv", ".jsonl": "jsonl", ".ndjson": "jsonl", ".json": "json", ".xlsx": "xlsx"}
+FORMATS = {".csv": "csv", ".tsv": "tsv", ".jsonl": "jsonl", ".ndjson": "jsonl", ".json": "json", ".xlsx": "xlsx", ".xml": "xml"}
 
 
 def fingerprint(key: paramiko.PKey) -> str:
@@ -214,7 +214,7 @@ class SftpConnector(Connector):
     # ------------------------------------------------------------------ read
     def _rows(self, sftp: paramiko.SFTPClient, path: str, o: dict) -> Iterator[dict]:
         fmt = o.get("format") or FORMATS.get(posixpath.splitext(path)[1].lower())
-        if fmt not in ("csv", "tsv", "jsonl", "json", "xlsx"):
+        if fmt not in ("csv", "tsv", "jsonl", "json", "xlsx", "xml"):
             raise ConnectorError(f"cannot determine the format of '{posixpath.basename(path)}'; set options.format", "INVALID_CONFIG")
         tag = posixpath.basename(path) if o.get("add_filename_column") else None
         enc = o.get("encoding", "utf-8-sig")
@@ -253,6 +253,16 @@ class SftpConnector(Connector):
                     for d in data:
                         rec = _flat(d)
                         yield ({**rec, "_source_file": tag} if tag else rec)
+                elif fmt == "xml":  # same parser (and the same XXE / entity-bomb refusal) as the XML connector and uploads
+                    from udi.files import detect as D
+                    try:
+                        det = D.detect_xml(local, {"record_path": o.get("record")} if o.get("record") else {})
+                        cols = [c["name"] for c in det.columns]
+                        for rec in D.iter_xml_records(local, det.record_path):
+                            full = {**{c: None for c in cols}, **rec}
+                            yield ({**full, "_source_file": tag} if tag else full)
+                    except D.DetectError as e:
+                        raise ConnectorError(e.message, e.code) from e
                 else:
                     from udi.connectors.excel_connector import ExcelConnector
                     ex = ExcelConnector(ConnectionConfig(connector_type="excel", settings={"base_dir": tmp}))

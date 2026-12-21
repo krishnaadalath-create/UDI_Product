@@ -1,4 +1,4 @@
-// Browser E2E (manual): needs backend on :8000 + `npm run dev`, bootstrap admin admin@acme.com / e2e-admin-password-1,
+// Browser E2E (manual): needs backend on :8000 + `npm run dev`, bootstrap admin admin@acme.com / e2e-zebra-orbit-pass-1,
 // `npm i -D playwright-core`, Chrome installed. Usage: node e2e/designer-flow.mjs <scratch-dir-with-data/dev/{emp,dept}.csv>
 import { chromium } from "playwright-core";
 import fs from "node:fs";
@@ -18,7 +18,7 @@ await page.getByLabel("Email").fill("admin@acme.com");
 await page.getByLabel("Password").fill("wrong-password-xx");
 await page.getByRole("button", { name: "Sign in" }).click();
 await page.getByRole("alert").waitFor(); step("bad password shows error: " + await page.getByRole("alert").innerText());
-await page.getByLabel("Password").fill("e2e-admin-password-1");
+await page.getByLabel("Password").fill("e2e-zebra-orbit-pass-1");
 await page.getByRole("button", { name: "Sign in" }).click();
 await page.getByRole("heading", { name: "Dashboard" }).waitFor(); step("logged in");
 

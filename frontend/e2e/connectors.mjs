@@ -8,7 +8,7 @@ const page = await (await b.newContext({ viewport: { width: 1500, height: 1000 }
 const errs = []; page.on("pageerror", (e) => errs.push(e.message)); page.on("dialog", (d) => d.accept());
 const step = (s) => console.log("•", s);
 await page.goto("http://localhost:5173/");
-await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-admin-password-1");
+await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-zebra-orbit-pass-1");
 await page.getByRole("button", { name: "Sign in" }).click();
 await page.getByRole("link", { name: "Connections" }).click();
 

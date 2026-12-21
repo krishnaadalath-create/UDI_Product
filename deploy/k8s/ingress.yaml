@@ -1,0 +1,19 @@
+# Assumes an NGINX ingress controller and cert-manager; adapt the class and annotations to yours. TLS MUST terminate here (or earlier); the ingress must pass the Host header
+# through unchanged (the default) and set X-Forwarded-Proto (the default). Everything (SPA and /api) goes to the `web` service, which proxies /api to the API.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: udi
+  namespace: udi
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "210m"        # >= UDI_UPLOAD_MAX_MB + overhead
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"   # stream uploads
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    cert-manager.io/cluster-issuer: "letsencrypt"               # CHANGE or remove
+spec:
+  ingressClassName: nginx                                       # CHANGE
+  tls: [{ hosts: [udi.example.com], secretName: udi-tls }]      # CHANGE host
+  rules:
+    - host: udi.example.com                                     # CHANGE (must equal UDI_PUBLIC_URL's host)
+      http:
+        paths: [{ path: /, pathType: Prefix, backend: { service: { name: web, port: { name: http } } } }]

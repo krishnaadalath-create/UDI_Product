@@ -172,3 +172,89 @@
 - Promotion carries the flow definition only: connections, schedules and triggers are per-environment objects and are never copied by it (by design, #65). Missing ones are reported as blockers/warnings.
 - Existing databases need Alembic 0012; old deployment rows read as `via=deploy`.
 - The agents E2E script was timing-sensitive (see TEST_RESULTS) and is fixed; the UI itself ignores a click on "Test connection" made in the instant the form is still finishing a Save. Harmless for a person, but worth knowing when writing browser tests.
+
+
+## Added with the object-store adapter
+- Verified only against `moto` (an independent S3 implementation over HTTP) and the product's own scenarios; never against AWS S3, MinIO, OCI or another real service. Behaviour of real services (consistency, multipart limits, SSE-KMS permissions, throttling) is untested.
+- Artifacts are whole-in-memory bytes with a single PUT: no streaming or multipart upload for very large files.
+- `exists()` cannot distinguish a missing bucket from a missing object (S3 HEAD limitation); use the storage check after configuring.
+- No automatic retention/cleanup of finished runs' artifacts in either backend; use bucket lifecycle rules or filesystem jobs.
+- Credentials for the store come from the environment/credential chain, not from the UDI secrets store; rotating them means restarting API and workers (a role/IRSA avoids that).
+- The local backend still needs a shared volume for multi-node deployments.
+- The storage probe object is deleted after the check, but a crash between write and delete would leave one `_udi_probe/*` object.
+
+
+## Added with whole execution on the agent
+- Verified on one machine with real agent PROCESSES over loopback, not across real networks/firewalls, as a Windows service, or on PostgreSQL.
+- One agent per environment, no failover; an agent at capacity makes extra starts wait for the next lease (up to the worker delivery cap), then fail.
+- Preview and schema discovery with agent-bound connections still go through per-operation agent calls, so SAMPLE rows from a preview transit UDI.
+- The agent's run database is a local SQLite file with no automatic cleanup; losing it loses resumability and the rejected-record details.
+- Target error text is withheld by default (exception class only); with `report_error_messages` it is credential-redacted and truncated but may still contain data fragments if a driver echoes them: that is the owner's explicit choice.
+- Agent runs count toward licence worker capacity (QUEUED/RUNNING), but the licence cannot limit how many agent processes exist.
+- Pause/cancel take effect at the next chunk boundary plus up to `report_seconds`; a paused run that is then cancelled in UDI is settled in UDI only (the agent's local copy stays paused).
+- Existing databases need Alembic 0013; existing agents must be upgraded to this version before they can run executions (older agents ignore the new heartbeat fields and have no `run_flow`).
+- Fusion artifacts produced on the agent live in its artifact directory; the artifact download API cannot fetch them (they are not in UDI).
+
+
+## Added with file management
+- Verified against a fake `clamd` (real INSTREAM protocol) only, never a real ClamAV; with the scanner optional and `UDI_SCAN_REQUIRED` off, files are accepted unscanned (visibly).
+- Detection/validation and the row-count pass run synchronously in the upload request; very large files are slower to accept (no background processing status).
+- Upload size limits are enforced by UDI (Content-Length gate + hard cap while streaming); a reverse proxy in front should enforce its own limit too.
+- Excel: .xlsx only; cached formula values; merged cells/multi-row headers not interpreted. JSON arrays over 64 MB are refused (use JSON Lines). Non-ISO dates stay text.
+- No legal hold, folders, tags, cross-environment sharing or SFTP ingestion into managed storage (SFTP is read directly by flows).
+- Uploaded files are not usable by executions on a Secure Agent (they live in UDI).
+- Existing databases need Alembic 0014 and a re-run of `udi.platform.bootstrap` for the new permissions.
+- A spreadsheet application opening a downloaded CSV may evaluate cells beginning with = + - @ (CSV injection); UDI does not modify uploaded content.
+- Windows: openpyxl needs a file OBJECT for temporary files without an extension (handled); the symlink escape test of the local artifact store is still skipped without privilege.
+
+
+## Added with the XML connector
+- Reading is by repeating record element with a flat view (dotted columns, `[n]` for repeats); mixed content (text interleaved with child elements), comments and processing instructions are not represented, and an element's text next to children is dropped.
+- XML Schema (XSD) validation, XPath selection and XSLT are not supported; namespaces are ignored in names (two elements differing only by namespace collide).
+- Detection needs a first pass over the document and the read a second (streaming both); a multi-GB file is read twice.
+- Writing: one output document per target; an existing file is only appended to by re-reading it (streamed), the root element name of the existing file is replaced by the configured one. Characters invalid in XML 1.0 are replaced with U+FFFD. Sidecar files `<name>.udi-final` (last published run) and `<name>.udi-parts/` (scratch) sit next to the output.
+- SFTP XML reads download the whole file first (size-capped by `max_bytes`) like json/xlsx; there is no XML write over SFTP.
+
+
+## Added with security hardening
+- **Everyone must sign in again once after upgrading:** tokens without a session id are refused. Agents are unaffected (their own protocol).
+- **Single sign-on was tested only against identity providers written for the tests** (OIDC mock; SAML responses built with signxml). No real provider (Okta, Entra ID, Keycloak, ADFS, Google) was available; SAML was not exercised in a browser. Not supported: signed SAML requests, single logout, encrypted assertions, IdP-initiated SAML, OIDC back-channel logout, refresh-token use, claims other than `sub`/`email`/`name`/one group claim.
+- Signing out in UDI does not sign the person out of the identity provider.
+- The login rate limiter and the lockout *counter timing* are per API process for the in-memory part (the lockout itself is in the database and shared); behind several API processes use the proxy's rate limiting too.
+- The Origin check requires the proxy to pass the browser's `Host` (or `UDI_TRUST_PROXY=1` with `X-Forwarded-Host`); a proxy that rewrites Host makes every state-changing browser call fail with `CSRF_ORIGIN` (this is what the first Chrome run showed with the Vite proxy; fixed there with `changeOrigin: false`).
+- A form field over 1 MB (an oversized SAML response) is refused by the web framework with a plain 400 rather than UDI's error format.
+- The static front end has no Content-Security-Policy of its own: set one at the web server (example in docs/SECURITY.md). The API sends its own.
+- Dependency scan results are a point-in-time snapshot (2026-12-19); re-run `scripts/security_scan.py` before each release.
+- The E2E bootstrap passwords changed (`mp-zebra-orbit-pass-1`, `e2e-zebra-orbit-pass-1`) because the new policy refuses `admin` inside the administrator's password; older recorded transcripts in TEST_RESULTS.md mention the old values.
+
+
+## Added with the Oracle EBS connector
+- **Tested against a simulator only.** The ISG URL shape, the `<operation>_Input`/`RESTHeader`/`InputParameters`/`OutputParameters` envelope and the status field names follow documentation as understood by the authors; the concurrent-request actions assume a customer-built ISG wrapper (Oracle exposes none by default). Expect catalogue overrides on first contact with a real instance.
+- ISG token authentication is not implemented (basic, bearer, OAuth2 client credentials and API key are, via the shared HTTP stack).
+- No direct database access to EBS from this connector; no concurrent-request log/output retrieval (view them in EBS); no EBS Business Events.
+- A flow cannot order two targets, so "load interface table, then run the import program" is two flows chained by a schedule/trigger.
+- A single request is submitted per target per run; programs needing a request set, repeat schedules or print/notify options are not modelled (add them in the ISG wrapper).
+- Records read through `flatten` keep a repeated structure inside a record as a JSON string.
+- The paged read relies on the operation's own deterministic ordering for resume (like the database connector).
+
+
+## Added with performance and load testing
+- All numbers are from one machine with SQLite on local disk and loopback (see docs/PERFORMANCE.md); nothing was measured on PostgreSQL, Redis, S3, a real network, several machines, or for hours (no soak/leak test).
+- One Python process does not scale across concurrent clients; run several (`uvicorn --workers N` or several containers). The login rate limiter's counters and the new dashboard cache are per process.
+- The dashboard statistics can be up to `UDI_DASHBOARD_CACHE_SECONDS` (5) old; set 0 for exact numbers (costs ~55 ms CPU per call with 5,000 runs in the window). It still aggregates up to 5,000 runs in Python rather than in SQL.
+- File targets: use chunk sizes in the thousands. The CSV connector fsyncs per chunk (~40 ms on the test disk), so 500-row chunks run 3-5x slower than 5,000-row chunks.
+- The SQL queue claims ~130-210 jobs/s on SQLite (single writer); fine for executions, not a general message bus.
+- `GET /flows` is not paginated (one query, but the whole list); at tens of thousands of flows it needs paging.
+- One unexplained observation: `/healthz` at 64 simultaneous clients against 4 processes timed out 16 requests once in three runs (not reproduced).
+- Executions running during API load, and large canvases/tables in the browser, were not measured.
+
+
+## Added with the deployment files
+- **Never built or run with Docker, applied to Kubernetes, executed by a CI runner, or run on PostgreSQL or Redis.** The CI jobs `postgres`, `compose-smoke` and `kubernetes-manifests` are the first real tests; expect small fixes. See "What was and was not verified" in docs/DEPLOYMENT.md.
+- The nginx configuration has never been loaded by nginx (its static-app behaviour and CSP were verified through a Python re-implementation with the same headers).
+- Rolling upgrades are not guaranteed zero-downtime (migrations are not written to be compatible with the previous version); Redis loss recovery, PgBouncer and multi-node behaviour were not tested.
+- No metrics endpoint (Prometheus) and no distributed tracing; operations rely on logs, `/healthz`, `/readyz` and the Dashboard.
+- Connection counts grow with `pods x processes x 3 pools`; the example settings can exceed PostgreSQL's default `max_connections` (see the connection arithmetic in DEPLOYMENT.md).
+- `requirements.lock` was generated on Windows; pip adds platform-specific extras elsewhere. Python 3.15 and Node 26 are the tested runtimes; other versions are unverified.
+- Egress NetworkPolicies, secrets-manager integration, image signing/scanning and SBOMs are not included.
+- The compose file trusts `X-Forwarded-For` from any peer (`FORWARDED_ALLOW_IPS=*`), which is only acceptable because the API port is not published.

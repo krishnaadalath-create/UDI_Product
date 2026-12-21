@@ -24,15 +24,20 @@ PERMISSIONS = {
     "agent.manage": "Enrol, view and revoke Secure Agents",
     "approval.decide": "Approve or reject deployment requests for an environment (never your own)",
     "licence.manage": "Install a licence and see its full usage and history",
+    "sso.manage": "Configure single sign-on providers (OpenID Connect / SAML)",
+    "file.read": "List uploaded files and see their metadata and detected schema",
+    "file.upload": "Upload data files into an environment",
+    "file.download": "Download the contents of uploaded files",
+    "file.delete": "Delete uploaded files and change how they are read",
 }
 ROLES = {
     "Administrator": list(PERMISSIONS),
     "Designer": ["connection.read", "flow.read", "flow.design", "flow.publish", "flow.deploy", "execution.read",
-                 "data.preview"],
+                 "data.preview", "file.read", "file.upload"],
     "Operator": ["connection.read", "flow.read", "flow.execute", "execution.read", "execution.view_payload",
-                 "schedule.manage"],
+                 "schedule.manage", "file.read", "file.upload", "file.download"],
     "Approver": ["connection.read", "flow.read", "execution.read", "approval.decide"],
-    "Viewer": ["connection.read", "flow.read", "execution.read"],
+    "Viewer": ["connection.read", "flow.read", "execution.read", "file.read"],
 }
 
 
@@ -65,8 +70,10 @@ def bootstrap(db: Session, org_code: str, org_name: str, admin_email: str, admin
             db.add(Environment(org_id=org.id, code=code, name=code))
     user = db.scalar(select(User).where(User.email == admin_email))
     if not user:
-        if len(admin_password) < 12:
-            raise ValueError("admin password must be at least 12 characters")
+        from udi.platform.passwords import problems
+        bad = problems(admin_password, admin_email)
+        if bad:
+            raise ValueError("admin password " + "; ".join(bad))
         user = User(org_id=org.id, email=admin_email, display_name="Administrator",
                     password_hash=hash_password(admin_password))
         db.add(user)
@@ -79,8 +86,14 @@ def bootstrap(db: Session, org_code: str, org_name: str, admin_email: str, admin
 
 if __name__ == "__main__":
     from sqlalchemy import create_engine
-    org_code, org_name, email = sys.argv[1:4]
     eng = create_engine(os.environ["UDI_DATABASE_URL"])
+    if sys.argv[1:] == ["--seed-only"]:  # upgrades: grant newly added permissions to the built-in roles; needs no organisation or administrator details
+        with Session(eng) as s:
+            seed_rbac(s)
+            s.commit()
+        print("roles and permissions seeded")
+        sys.exit(0)
+    org_code, org_name, email = sys.argv[1:4]
     with Session(eng) as s:
-        bootstrap(s, org_code, org_name, email, os.environ["UDI_ADMIN_PASSWORD"])
+        bootstrap(s, org_code, org_name, email, os.environ.get("UDI_ADMIN_PASSWORD", ""))  # only used when the admin does not exist yet: remove it from the environment after the first run
     print("bootstrapped", org_code)

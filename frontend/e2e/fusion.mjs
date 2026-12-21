@@ -16,7 +16,7 @@ async function session(email, pw) {
   await page.getByRole("link", { name: "Integrations" }).waitFor();
   return page;
 }
-const page = await session("admin@acme.com", "mp-admin-password-1");
+const page = await session("admin@acme.com", "mp-zebra-orbit-pass-1");
 // ---------------------------------------------------------------- templates
 await page.getByRole("link", { name: "Fusion templates" }).click();
 await page.getByText("No templates yet").waitFor();
@@ -121,7 +121,7 @@ await page.getByRole("heading", { name: /Import messages/ }).waitFor();
 step("failed import: " + (await page.locator(".card", { hasText: "Import messages" }).innerText()).replace(/\s+/g, " ").slice(0, 260));
 const failedUrl = page.url();
 // ---------------------------------------------------------------- restricted viewer
-const v = await session("viewer@acme.com", "viewer-password-1");
+const v = await session("viewer@acme.com", "quartz-meadow-pass-9");
 await v.goto(failedUrl); await v.getByRole("heading", { name: /Import messages/ }).waitFor();
 step("viewer sees the count but: " + (await v.getByText(/hidden for your role/).count() > 0 ? "message text hidden" : "TEXT VISIBLE (bad)") + ", download buttons: " + await v.getByRole("button", { name: "Download" }).count());
 console.log(errs.length ? "PAGE ERRORS: " + errs.join(" | ") : "no page errors");

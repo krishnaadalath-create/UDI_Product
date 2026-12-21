@@ -10,6 +10,7 @@ Reliability model
   * Config errors (deleted connection, missing run) fail the run and ack - they will not succeed on retry."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -45,6 +46,8 @@ class Worker:
             from udi.agent.gateway import AgentGateway, set_gateway
             set_gateway(AgentGateway(engine, key))
         self.store = Store(engine, create_tables=False)
+        from udi.files import catalog
+        catalog.configure(engine)  # the managed_files connector reads uploaded files through this process's database handle
         self._stop = threading.Event()
         self._started = time.time()
         self._done = 0
@@ -125,6 +128,9 @@ class Worker:
             self.store.mark_unfinished_targets(run_id, "FAILED", "gave up after repeated worker failures")
             self.queue.ack(job.id, self.id)
             return
+        if info.get("agent_id"):  # whole execution on a Secure Agent: this worker only HANDS OFF; the engine runs in the customer's network
+            self._hand_off(job, info, only)
+            return
         try:
             with Session(self.engine) as db:
                 env = db.scalar(select(m.Environment).where(m.Environment.org_id == info["org_id"],
@@ -157,6 +163,45 @@ class Worker:
             self._done += 1
             if result.status in ("SUCCEEDED", "FAILED", "PARTIAL_SUCCESS"):
                 notify_execution_finished(self.engine, self.store, run_id, self.base_url)  # never raises
+
+    def _hand_off(self, job: Job, info: dict, only) -> None:
+        from udi.agent.gateway import get_gateway
+        from udi.platform import agent_exec
+        from udi.sdk import ConnectorError
+        run_id = info["id"]
+        if info["status"] == "QUEUED" and self.store.control(run_id) == "CANCEL":  # cancelled before the agent ever got it
+            self.store.mark_unfinished_targets(run_id, "CANCELLED")
+            self.store.set_run_status(run_id, "CANCELLED")
+            self.store.set_control(run_id, None)
+            self.queue.ack(job.id, self.id)
+            return
+
+        def fail(code: str, message: str) -> None:
+            self.store.set_run_status(run_id, "FAILED", error=f"{code}: {message}"[:300])
+            self.store.mark_unfinished_targets(run_id, "FAILED", f"{code}")
+            self.queue.ack(job.id, self.id)
+            notify_execution_finished(self.engine, self.store, run_id, self.base_url)
+
+        try:
+            with Session(self.engine) as db:
+                env = db.scalar(select(m.Environment).where(m.Environment.org_id == info["org_id"], m.Environment.code == info["environment_code"]))
+                if not env or agent_exec.agent_for(env) != info["agent_id"]:
+                    raise agent_exec.AgentExecError("AGENT_EXEC_CHANGED", "this environment no longer runs executions on that Secure Agent")
+                plan = agent_exec.plan(db, info["org_id"], env, json.loads(self.store.flow_json(run_id)), info["agent_id"])
+            agent_exec.hand_off(get_gateway(), self.store, info, plan, only)
+            self.queue.ack(job.id, self.id)  # the agent owns the run now; it reports progress and the final status
+        except agent_exec.AgentExecError as e:
+            log.error("run %s cannot be handed to its agent: %s", run_id, e.message)
+            fail(e.code, e.message)
+        except ConnectorError as e:
+            if e.retryable:  # offline / timed out: leave the job un-acked so the lease lapses and it is redelivered later (bounded by max_attempts)
+                log.warning("run %s: agent not ready (%s); will retry after the lease", run_id, e.code)
+                return
+            log.error("run %s was refused by its agent: %s", run_id, e.code)
+            fail(e.code, str(e))
+        except Exception:  # noqa: BLE001 - infra trouble: release for redelivery
+            log.exception("run %s hand-off crashed", run_id)
+            self.queue.nack(job.id, self.id)
 
     # ---- worker registry (health monitoring)
     def _register(self, current_run: str | None) -> None:

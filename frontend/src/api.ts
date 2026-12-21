@@ -44,9 +44,9 @@ export interface Connection { code: string; name: string; connector_type: string
 export interface FlowSummary { code: string; name: string; latest_version: number; latest_status: string }
 export interface FlowVersionInfo { version: number; status: string; checksum: string | null; definition: import("./flowModel").FlowDefinition }
 export interface TargetRun { status: string; records_written: number; records_failed: number; attempts: number; error: string | null }
-export interface ExecutionSummary { id: string; flow: string; version: number; status: string; environment: string;
+export interface ExecutionSummary { agent?: string | null; id: string; flow: string; version: number; status: string; environment: string;
   started_at: string | null; finished_at: string | null }
-export interface ExecutionDetail { id: string; flow: string; version: number; status: string; environment: string;
+export interface ExecutionDetail { agent?: { id: string; name: string } | null; id: string; flow: string; version: number; status: string; environment: string;
   error: string | null; started_at: string | null; finished_at: string | null; pause_requested: boolean;
   cancel_requested: boolean; targets: Record<string, TargetRun> }
 export interface WorkersInfo { queue: { ready: number; in_flight: number };
@@ -105,12 +105,18 @@ export interface PublishPolicy { enabled: boolean; required_approvals: number | 
 export interface ApprovalPolicyRow { environment: string; required_approvals: number | null; ttl_hours: number | null; enabled: boolean; can_manage: boolean }
 export interface Agent { id: string; name: string; status: "ACTIVE" | "REVOKED"; version: string; hostname: string; platform: string; last_heartbeat: string | null;
   online: boolean; outdated: boolean; fingerprint: string; created_at: string; revoked_at: string | null; key_rotated_at: string | null;
-  info: { allowed_types?: string[]; allowed_hosts_count?: number; allowed_dirs_count?: number; active_rpcs?: number; policy_digest?: string } }
+  info: { allowed_types?: string[]; allowed_hosts_count?: number; allowed_dirs_count?: number; active_rpcs?: number; policy_digest?: string; allow_execution?: boolean; active_runs?: number; run_capacity?: number; reports_error_messages?: boolean } }
 export interface AgentEnrollment { id: string; name: string; expires_at: string }
 export interface AgentActivity { op: string; connector_type: string; destination: string; status: string; error_code: string | null; created_at: string;
   ms: number | null; bytes_out: number; bytes_in: number }
 export interface AvailableAgent { id: string; name: string; online: boolean }
+export interface SessionRow { id: string; created_at: string; last_seen_at: string; expires_at: string; ip: string; user_agent: string; method: string; current: boolean }
+export interface SsoProviderRow { id: string; name: string; kind: "oidc" | "saml"; enabled: boolean; issuer: string; client_id: string; has_client_secret: boolean; scopes: string;
+  idp_entity_id: string; idp_sso_url: string; idp_certificates: number; sp_entity_id: string; allowed_domains: string[]; jit_provisioning: boolean; default_role: string;
+  group_claim: string; group_role_map: Record<string, string>; email_claim: string; require_verified_email: boolean; enforce: boolean;
+  redirect_uri: string; acs_url: string; metadata_url: string; start_url: string }
 export interface UserRow { id: string; email: string; display_name: string; is_active: boolean; created_at: string; me: boolean; can_sign_in_with_password: boolean;
+  locked: boolean; active_sessions: number;
   roles: { assignment_id: string; role: string; environment: string | null }[] }
 export interface RoleCatalogue { items: { name: string; permissions: string[] }[]; permissions: { code: string; description: string }[]; editable: boolean }
 export type MapRow = { target: string; source?: string; expr?: string; const?: unknown };
@@ -165,3 +171,49 @@ export interface Preflight { flow: string; version: number; environment: string;
   checks: PreflightCheck[]; changes: DiffDetail; can_promote: boolean; blockers: string[] }
 export interface DeploymentRow { id: string; version: number; environment: string; deployed_by: string; deployed_at: string; via: string;
   from_environment: string | null; rollback: boolean; note: string; approval_request: string | null; active: boolean }
+
+export interface StorageInfo { backend: "local" | "s3"; directory?: string; bucket?: string; prefix?: string; endpoint?: string; region?: string;
+  encryption: string; tls?: boolean; shared_volume_required_for_multiple_nodes?: boolean }
+export interface StorageCheck extends StorageInfo { ok: boolean; steps: string[]; error?: string; latency_ms: number }
+
+export interface AgentExecution { environment: string; enabled: boolean; can_manage: boolean; agent: { id: string; name: string; online: boolean; allows_execution: boolean } | null }
+
+export interface FileColumn { name: string; type: string; nullable: boolean; null_count: number }
+export interface FileDetected { file_type: string; encoding: string | null; bom: boolean; delimiter: string | null; has_header: boolean | null; header_confidence: string | null;
+  sheet: string | null; sheets: { name: string; rows: number | null; columns: number | null; state: string }[]; record_path: string | null; columns: FileColumn[];
+  row_count: number | null; row_count_exact: boolean; null_tokens: string[]; warnings: string[]; problems: string[] }
+export interface ManagedFile { id: string; name: string; description: string; environment: string; file_type: string; size_bytes: number; sha256: string; uploaded_by: string;
+  uploaded_at: string; status: string; scan_status: string; scan_detail: string; retention_days: number; expires_at: string | null; version: number; row_count: number | null;
+  row_count_exact: boolean | null; columns: number; problems: string[]; warnings: string[]; detected?: FileDetected; options?: Record<string, unknown> }
+export interface FileSettingsInfo { max_mb: number; allowed_extensions: string[]; retention_default_days: number; retention_max_days: number; scanner: string; scan_required: boolean }
+
+/** Multipart upload with progress (fetch cannot report upload progress). Throws ApiError with the server's code and message. */
+export function uploadFile(form: FormData, onProgress: (pct: number) => void): Promise<ManagedFile> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/v1/files");
+    x.setRequestHeader("Authorization", `Bearer ${getToken() ?? ""}`);
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
+    x.onerror = () => reject(new ApiError(0, "NETWORK", "Cannot reach the UDI server."));
+    x.onload = () => {
+      let data: { error?: { code?: string; message?: string } } | null = null;
+      try { data = x.responseText ? JSON.parse(x.responseText) : null; } catch { /* non-JSON error page */ }
+      if (x.status >= 200 && x.status < 300) resolve(data as unknown as ManagedFile);
+      else reject(new ApiError(x.status, data?.error?.code ?? "ERROR", data?.error?.message ?? `Upload failed (${x.status})`));
+    };
+    x.send(form);
+  });
+}
+
+export async function downloadFile(id: string, name: string): Promise<void> {
+  const res = await fetch(`/api/v1/files/${id}/download`, { headers: { Authorization: `Bearer ${getToken() ?? ""}` } });
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`;
+    try { msg = (await res.json())?.error?.message ?? msg; } catch { /* keep the generic message */ }
+    throw new ApiError(res.status, "DOWNLOAD", res.status === 403 ? "You do not have permission to download this file." : msg);
+  }
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}

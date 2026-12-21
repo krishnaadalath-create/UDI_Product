@@ -1,0 +1,30 @@
+// Manual browser E2E (Playwright + Chrome): whole execution on a Secure Agent. Run via e2e/agent_execution_orchestrator.py <scratch> <backend-dir> <frontend-dir>
+import { chromium } from "playwright-core";
+const CFG = JSON.parse(process.argv[3]);
+const b = await chromium.launch({ executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe", headless: true });
+const errs = []; const step = (s) => console.log("•", s); const clean = (s) => s.replace(/\s+/g, " ");
+const page = await (await b.newContext({ viewport: { width: 1600, height: 1100 } })).newPage();
+page.on("pageerror", (e) => errs.push(e.message)); page.on("dialog", (d) => d.accept()); await page.goto("http://localhost:5173/");
+await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill(CFG.pw); await page.getByRole("button", { name: "Sign in" }).click();
+await page.getByRole("heading", { name: "Dashboard" }).waitFor();
+await page.getByRole("link", { name: "Agents", exact: true }).click();
+const panel = page.getByTestId("agent-exec"); await panel.waitFor();
+step("agents table: " + clean(await page.locator("table").first().innerText()).slice(0, 260));
+await panel.getByTestId("exec-DEV").getByText("UDI workers").waitFor(); step("DEV before: " + clean(await panel.getByTestId("exec-DEV").innerText()));
+await panel.getByLabel("Agent for DEV").selectOption({ label: "plant-1" });
+await panel.getByRole("button", { name: "Run DEV on this agent" }).click();
+await panel.getByTestId("exec-DEV").getByText("agent plant-1").waitFor(); step("DEV after: " + clean(await panel.getByTestId("exec-DEV").innerText()));
+
+await page.goto("http://localhost:5173/integrations/payroll");
+await page.getByRole("button", { name: "Run", exact: true }).click(); await page.waitForURL(/executions\//);
+await page.getByTestId("on-agent").waitFor(); step("execution page badge: " + clean(await page.getByTestId("on-agent").innerText()));
+await page.getByText(/SUCCEEDED|PARTIAL SUCCESS|FAILED/).first().waitFor({ timeout: 60000 });
+await page.waitForTimeout(1500);
+step("status and counts: " + clean(await page.locator("table").first().innerText()).slice(0, 220));
+step("error panel: " + clean(await page.getByTestId("agent-errors-note").innerText()));
+step("error rows: " + clean(await page.locator("table").last().innerText()).slice(0, 320));
+await page.getByRole("link", { name: "Executions", exact: true }).click();
+await page.getByRole("heading", { name: "Executions" }).waitFor(); await page.locator("tbody tr").first().waitFor();
+step("executions list: " + clean(await page.locator("thead").first().innerText()) + " || " + clean(await page.locator("tbody tr").first().innerText()));
+console.log(errs.length ? "PAGE ERRORS: " + errs.join(" | ") : "no page errors");
+await b.close();

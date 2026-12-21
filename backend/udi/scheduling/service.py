@@ -12,6 +12,7 @@ schedule advances to its next future time. Every decision - fired, skipped (over
 missed, error - is recorded in schedule_runs, so "why didn't it run?" always has an answer."""
 from __future__ import annotations
 
+import os
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -43,6 +44,45 @@ class Scheduler:
                  licence: LicenceConfig = LicenceConfig()):
         self.engine, self.queue, self.secrets, self.clock, self.licence = engine, queue, secrets, clock, licence
         self.store = Store(engine, create_tables=False)
+        key = os.environ.get("UDI_AGENT_SIGNING_KEY")
+        if key:  # schedules that start executions on a Secure Agent need the gateway in this process too
+            from udi.agent.gateway import AgentGateway, set_gateway
+            set_gateway(AgentGateway(engine, key))
+
+    def _sweep_agent_runs(self) -> None:
+        from udi.notifications.service import notify_execution_finished
+        from udi.platform import agent_exec
+        for rid in agent_exec.sweep(self.engine, self.store):
+            notify_execution_finished(self.engine, self.store, rid)
+
+    def _purge_files(self) -> None:
+        """Retention: delete the bytes of uploaded files past their expiry (the metadata row stays, as EXPIRED)."""
+        from sqlalchemy.orm import Session
+        from udi.artifacts import get_store
+        from udi.files import service as fsvc
+        with Session(self.engine) as db:
+            n = len(fsvc.purge_expired(db, get_store()))
+            db.commit()
+        if n:
+            log.info("retention removed %d uploaded file(s)", n)
+
+    def _purge_sessions(self, now: datetime, every_s: float = 600.0, keep_days: int = 7) -> int:
+        """Housekeeping at most every `every_s`: delete sessions that expired or were revoked more than `keep_days` ago, and finished single-sign-on transients. Live sessions
+        are never touched. (Without this the table grows by one row per sign-in, forever: found by the load test.)"""
+        last = getattr(self, "_last_session_purge", None)
+        if last is not None and (now - last).total_seconds() < every_s:
+            return 0
+        self._last_session_purge = now
+        from sqlalchemy import delete, or_
+        from udi.platform import sso as ssomod
+        cutoff = now - timedelta(days=keep_days)
+        with Session(self.engine) as db:
+            n = db.execute(delete(m.AuthSession).where(or_(m.AuthSession.expires_at < cutoff, m.AuthSession.revoked_at < cutoff))).rowcount or 0
+            ssomod.purge(db)
+            db.commit()
+        if n:
+            log.info("housekeeping removed %d old session(s)", n)
+        return n
 
     def _slot(self, db, org_id: str) -> None:
         try:
@@ -65,6 +105,18 @@ class Scheduler:
 
     def tick(self, now: datetime | None = None) -> dict:
         now = now or self.clock()
+        try:
+            self._sweep_agent_runs()  # fail agent-runs that stopped reporting (Retry resumes them from the agent's checkpoints)
+        except Exception:  # noqa: BLE001 - housekeeping must never stop scheduling
+            log.exception("agent run sweep failed")
+        try:
+            self._purge_files()
+        except Exception:  # noqa: BLE001
+            log.exception("file retention purge failed")
+        try:
+            self._purge_sessions(now)
+        except Exception:  # noqa: BLE001
+            log.exception("session housekeeping failed")
         stats = {"fired": 0, "skipped": 0, "missed": 0, "errors": 0, "retried": 0, "recovered": 0}
         with Session(self.engine) as db:
             due_ids = db.scalars(select(m.Schedule.id).where(m.Schedule.enabled.is_(True), m.Schedule.next_run_at <= now)
