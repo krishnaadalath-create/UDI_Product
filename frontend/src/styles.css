@@ -91,3 +91,28 @@ label.button:focus-within { outline: 2px solid #2f6fed; }
 .sso-buttons { display: grid; gap: 8px; margin-bottom: 12px; }
 a.button { display: block; text-align: center; padding: 8px 12px; border: 1px solid #c5cfdf; border-radius: 6px; background: #fff; color: inherit; text-decoration: none; }
 a.button:hover, a.button:focus-visible { background: #f0f4fc; outline: 2px solid #2f6fed; }
+
+/* mapping sheet */
+.sm-page { max-width: 1100px; }
+.sm-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; position: sticky; top: 0; z-index: 10; margin: -20px -24px 14px; padding: 10px 24px; background: var(--bg, #f5f6f8); border-bottom: 1px solid var(--line); }
+.sm-block { margin: 0 0 28px; }
+.sm-flow { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.sm-flow input, .sm-flow select { width: auto; min-width: 0; } .sm-flow input[placeholder="file or table"] { width: 170px; } .sm-key { width: 120px; }
+.sm-end { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; } .sm-arrow { color: var(--muted); font-size: 18px; margin: 0 6px; }
+.sm-name { font-weight: 600; width: 160px; margin-right: 10px; }
+.sm-cols { margin: 2px 0 8px; }
+.sm-head, .sm-row { display: grid; grid-template-columns: minmax(130px, 1fr) 210px minmax(240px, 2.4fr) 28px; gap: 6px; align-items: center; }
+.sm-head { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 4px 0; }
+.sm-rowwrap { padding: 3px 0; border-bottom: 1px solid #edf0f4; }
+.sm-row input, .sm-row select { width: 100%; min-width: 0; }
+.sm-slots { display: flex; gap: 6px; } .sm-slots input { flex: 1; min-width: 70px; } .sm-slots .sm-num { flex: 0 0 110px; }
+.sm-sub { margin: 4px 0 4px 6px; padding-left: 10px; border-left: 3px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sm-sub input, .sm-sub select { width: auto; }
+.sm-part { display: inline-flex; gap: 4px; align-items: center; }
+.sm-vmap { width: auto; border-collapse: collapse; } .sm-vmap th { font-size: 11px; text-align: left; color: var(--muted); font-weight: 600; } .sm-vmap td { padding: 2px 6px 2px 0; } .sm-vmap input { width: 170px; }
+.sm-expr { margin: 0 0 2px 6px; font: 12px ui-monospace, Consolas, monospace; color: var(--muted); }
+.sm-more { margin-top: 10px; } .sm-more summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.sm-filter { display: flex; gap: 8px; align-items: center; margin: 8px 0; } .sm-filter input { flex: 1; max-width: 520px; }
+.sm-rule { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; } .sm-rule input, .sm-rule select { width: auto; }
+.link-btn { border: 0; background: none; color: var(--primary); padding: 2px 4px; cursor: pointer; } .link-btn:hover { text-decoration: underline; }
+.sm-results { border-top: 1px solid var(--line); padding-top: 10px; } .sm-problems { color: var(--bad); } .sm-results h3 { margin: 14px 0 4px; font-size: 14px; }

@@ -4,6 +4,7 @@ import { LoginPage, SsoLanding } from "./pages/Login";
 import { SsoPage } from "./pages/Sso";
 import { FlowsPage } from "./pages/Flows";
 import { DesignerPage } from "./pages/Designer";
+import { SimpleMapperPage } from "./pages/SimpleMapper";
 import { ConnectionsPage } from "./pages/Connections";
 import { ExecutionsPage, ExecutionDetailPage } from "./pages/Executions";
 import { AuditPage } from "./pages/Audit";
@@ -71,6 +72,7 @@ export function App() {
           <Route path="/files" element={<FilesPage />} />
           <Route path="/integrations" element={<FlowsPage />} />
           <Route path="/integrations/:code" element={<DesignerPage />} />
+          <Route path="/integrations/:code/simple" element={<SimpleMapperPage />} />
           <Route path="/mapping-templates" element={<MappingTemplatesPage />} />
           <Route path="/fusion-templates" element={<FusionTemplatesPage />} />
           <Route path="/connections" element={<ConnectionsPage />} />

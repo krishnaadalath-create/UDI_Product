@@ -18,7 +18,7 @@ export function FlowsPage() {
     setErr(null);
     try {
       await api("/flows", { method: "POST", body: { code, name, definition: { nodes: [], edges: [] } } });
-      nav(`/integrations/${code}`);
+      nav(`/integrations/${code}/simple`);
     } catch (x) { setErr((x as Error).message); }
   }
 
@@ -33,17 +33,18 @@ export function FlowsPage() {
           <label>Code<input value={code} onChange={(e) => setCode(e.target.value)} pattern="[A-Za-z0-9_.\-]{2,100}" required
             title="Letters, digits, _ . - (2-100 chars)" /></label>
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
-          <div className="row"><button className="primary">Create and open designer</button>
+          <div className="row"><button className="primary">Create and open mapper</button>
             <button type="button" onClick={() => setCreating(false)}>Cancel</button></div>
         </form>
       )}
       {loading ? <p>Loading…</p> : !data?.items.length ? (
-        <Empty title="No integrations yet">{can("flow.design") ? "Create one to open the mapping designer." : "Ask a designer to create one."}</Empty>
+        <Empty title="No integrations yet">{can("flow.design") ? "Create one to open the mapper." : "Ask a designer to create one."}</Empty>
       ) : (
-        <table><thead><tr><th>Code</th><th>Name</th><th>Latest version</th><th>Status</th></tr></thead>
+        <table><thead><tr><th>Integration</th><th>Version</th><th>Status</th><th /></tr></thead>
           <tbody>{data.items.map((f) => (
-            <tr key={f.code}><td><Link to={`/integrations/${f.code}`}>{f.code}</Link></td><td>{f.name}</td>
-              <td>v{f.latest_version}</td><td><StatusBadge status={f.latest_status} /></td></tr>))}</tbody></table>
+            <tr key={f.code}><td><Link to={`/integrations/${f.code}/simple`}><strong>{f.name}</strong></Link> <span className="muted small mono">{f.code}</span></td>
+              <td>v{f.latest_version}</td><td><StatusBadge status={f.latest_status} /></td>
+              <td><Link className="muted small" to={`/integrations/${f.code}`} title="Advanced node-and-wire canvas">canvas</Link></td></tr>))}</tbody></table>
       )}
     </div>
   );

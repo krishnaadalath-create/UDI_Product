@@ -14,7 +14,7 @@ export interface FlowDefinition {
   edges: BackendEdge[];
   chunk_size?: number;
   fail_fast?: boolean;
-  ui?: { positions: Record<string, { x: number; y: number }> };
+  ui?: { positions: Record<string, { x: number; y: number }>; simple?: unknown };
 }
 
 export const CATEGORY: Record<NodeType, Category> = {

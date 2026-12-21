@@ -263,6 +263,7 @@ function Canvas() {
         {dirty && <span className="badge warn">unsaved changes</span>}
         {published && canEdit && <span className="muted small">Next save creates draft v{meta.version + 1}</span>}
         <div className="grow" />
+        <Link to={`/integrations/${code}/simple`} className="muted small" title="Form-based mapper (replaces this canvas when saved)">Mapping sheet</Link>
         {canEdit && <button onClick={save} disabled={!!busy || !dirty}>Save draft</button>}
         <button onClick={validate} disabled={!!busy}>Validate</button>
         {can("flow.publish") && <button onClick={publish} disabled={!!busy || (published && !dirty)}>Publish</button>}

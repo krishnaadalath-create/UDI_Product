@@ -46,7 +46,44 @@ def _fn_float(v):
     return None if v in (None, "") else float(v)
 
 
+def _txt(v):
+    return None if v is None else str(v)
+
+
+def _fn_pad(v, width, ch=" ", left=True):
+    if v is None:
+        return None
+    ch = (str(ch) or " ")[0]
+    return str(v).rjust(int(width), ch) if left else str(v).ljust(int(width), ch)
+
+
+def _fn_map_value(v, pairs, default=None):
+    """Static lookup table: [["US", "United States"], ["DE", "Germany"]]. Keys are compared as trimmed text, exactly."""
+    if v is None:
+        return default
+    key = str(v).strip()
+    for p in pairs:
+        if isinstance(p, list) and len(p) == 2 and str(p[0]).strip() == key:
+            return p[1]
+    return default
+
+
+def _fn_col(_name):  # evaluated specially in Expression._ev (it needs the record); here only so the checker accepts the name
+    raise ExprError("col() needs a record")
+
+
 FUNCTIONS: dict[str, Callable] = {
+    "left": lambda v, n: None if v is None else str(v)[: max(int(n), 0)],
+    "right": lambda v, n: None if v is None else (str(v)[-int(n):] if int(n) > 0 else ""),
+    "lpad": lambda v, width, ch=" ": _fn_pad(v, width, ch, True),
+    "rpad": lambda v, width, ch=" ": _fn_pad(v, width, ch, False),
+    "proper": lambda v: None if v is None else str(v).title(),
+    "contains": lambda v, part: False if v is None else str(part) in str(v),
+    "startswith": lambda v, part: False if v is None else str(v).startswith(str(part)),
+    "endswith": lambda v, part: False if v is None else str(v).endswith(str(part)),
+    "today": lambda: datetime.now().date().isoformat(),
+    "map_value": _fn_map_value,
+    "col": _fn_col,
     "upper": lambda v: None if v is None else str(v).upper(),
     "lower": lambda v: None if v is None else str(v).lower(),
     "trim": lambda v: None if v is None else str(v).strip(),
@@ -100,6 +137,9 @@ class Expression:
             if isinstance(n, ast.Attribute):
                 out.add(f"{n.value.id}.{n.attr}")  # type: ignore[attr-defined]
         for n in ast.walk(self._tree):
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "col" and len(n.args) == 1 and isinstance(n.args[0], ast.Constant):
+                out.add(str(n.args[0].value))
+        for n in ast.walk(self._tree):
             if isinstance(n, ast.Name) and n.id not in FUNCTIONS:
                 if not any(o.startswith(n.id + ".") for o in out):
                     out.add(n.id)
@@ -146,5 +186,11 @@ class Expression:
         if isinstance(n, (ast.Tuple, ast.List)):
             return [self._ev(e, rec) for e in n.elts]
         if isinstance(n, ast.Call):
+            if n.func.id == "col":  # type: ignore[attr-defined]  col("First Name"): a field whose name is not a plain identifier
+                if len(n.args) != 1 or not isinstance(n.args[0], ast.Constant) or not isinstance(n.args[0].value, str):
+                    raise ExprError('col() takes one field name in quotes, e.g. col("First Name")')
+                if n.args[0].value not in rec:
+                    raise ExprError(f"unknown field '{n.args[0].value}'")
+                return rec[n.args[0].value]
             return FUNCTIONS[n.func.id](*[self._ev(a, rec) for a in n.args])  # type: ignore[attr-defined]
         raise ExprError(f"unsupported node {type(n).__name__}")

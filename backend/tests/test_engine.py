@@ -402,3 +402,26 @@ def test_target_node_options_reach_the_connector(env):
     w = [x for x in seen if "finalize" not in x]
     assert all(x["custom"] == "yes" and x["idempotency_header"] == "K" and x["chunk_size"] == 2 and x["run_id"] and x["target_id"] == "t" for x in w) and len(w) == 3
     assert seen[-1]["finalize"]["custom"] == "yes"
+
+
+def test_text_functions_and_static_value_map():
+    r = {"first": " ann ", "last": "lee", "code": "7", "cc": "DE", "n": None, "First Name": "Zed"}
+    E = lambda t: Expression(t)(r)  # noqa: E731
+    assert E("concat(trim(first), ' ', upper(last))") == "ann LEE"
+    assert E("left(last, 2)") == "le" and E("right(last, 2)") == "ee" and E("right(last, 0)") == ""
+    assert E("lpad(code, 3, '0')") == "007" and E("rpad(code, 3, '-')") == "7--"
+    assert E("proper('mary jane')") == "Mary Jane"
+    assert E("contains(last, 'e')") is True and E("startswith(last, 'l')") is True and E("endswith(last, 'x')") is False
+    assert E("substr(last, 1, 2)") == "ee"
+    assert len(E("today()")) == 10
+    table = '[["US", "United States"], ["DE", "Germany"]]'
+    assert E(f"map_value(cc, {table}, 'Other')") == "Germany"
+    assert E(f"map_value('FR', {table}, 'Other')") == "Other"
+    assert E(f"map_value(n, {table}, 'none')") == "none"
+    assert E(f"map_value(' US ', {table}, None)") == "United States"
+    assert E('col("First Name")') == "Zed"
+    assert Expression('concat(col("First Name"), last)').fields() == {"First Name", "last"}
+    with pytest.raises(ExprError):
+        E('col("nope")')
+    with pytest.raises(ExprError):
+        Expression("col(first)")(r)
