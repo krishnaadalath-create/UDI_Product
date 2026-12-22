@@ -1,4 +1,5 @@
 import os
+import uuid
 
 import pytest
 
@@ -42,3 +43,26 @@ def test_reading_a_directory_is_a_clean_not_found_never_an_os_error(tmp_path):
         with pytest.raises(ArtifactError, match="not found"):
             s.get(d)
         assert s.exists(d) is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 260-character path limit is a Windows rule")
+def test_keys_whose_full_path_exceeds_the_windows_260_limit_still_store_read_list_and_delete(tmp_path):
+    """Regression: uploads failed with 'internal error' (FileNotFoundError) when the store sat in a deep folder, because organisation/environment/file ids
+    (three UUIDs) plus the temp-file name pushed the path past 260 characters."""
+    deep = tmp_path
+    for part in ("a_rather_long_folder_name_one", "another_rather_long_folder_name_two"):
+        deep = deep / part
+    s = LocalArtifactStore(deep / "artifacts")
+    key = "uploads/" + "/".join(str(uuid.uuid4()) for _ in range(3)) + "/synthetic_ap_invoices_2000.xlsx"
+    assert len(str(s.root)) + len(key) + len("/.tmp-etsf1q1j") > 260  # the point of the test
+    src = tmp_path / "in.bin"
+    src.write_bytes(b"x" * 5000)
+    assert s.put_file(key, str(src)).size == 5000 and s.exists(key) and s.get(key) == b"x" * 5000
+    s.put(key.replace(".xlsx", ".txt"), b"small")
+    assert sorted(i.path for i in s.list("uploads")) == sorted([key, key.replace(".xlsx", ".txt")])
+    dest = tmp_path / "out.bin"
+    s.get_file(key, str(dest))
+    assert dest.read_bytes() == b"x" * 5000
+    s.delete(key)
+    assert not s.exists(key)
+    assert not s.describe()["directory"].startswith("\\\\?\\")  # shown to people without the prefix

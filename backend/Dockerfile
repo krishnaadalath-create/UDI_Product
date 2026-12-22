@@ -11,6 +11,9 @@ COPY requirements.txt requirements.lock ./
 RUN python -m venv /opt/venv && /opt/venv/bin/pip install -r requirements.txt -c requirements.lock
 
 FROM python:${PYTHON_VERSION}-slim
+# unixODBC: the ODBC driver manager pyodbc needs. Vendor ODBC drivers (e.g. Microsoft ODBC Driver 18 for SQL Server, IBM DB2) are NOT included: their licences
+# must be accepted by you; add them in a derived image (see docs/DATABASE.md).
+RUN apt-get update && apt-get install -y --no-install-recommends unixodbc && rm -rf /var/lib/apt/lists/*
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PATH=/opt/venv/bin:$PATH UDI_ARTIFACT_DIR=/data/artifacts UDI_TMP_DIR=/tmp
 RUN useradd --system --uid 10001 --no-create-home udi \
     && mkdir -p /data/artifacts && chown 10001:10001 /data/artifacts   # a NEW named volume mounted here inherits this ownership

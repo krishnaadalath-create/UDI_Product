@@ -25,6 +25,7 @@ mako==1.4.3
 markupsafe==3.0.4
 openpyxl==3.1.5
 opentelemetry-api==1.46.2
+oracledb==26.2.0
 paramiko==5.1.0
 psycopg==3.3.10
 psycopg-binary==3.3.10
@@ -32,7 +33,9 @@ pycparser==3.12
 pydantic==2.14.4
 pydantic-core==2.50.5
 pyjwt==2.15.1
+pymysql==1.2.4
 pynacl==1.6.2
+pyodbc==5.5.0
 python-dateutil==4.0.0
 python-multipart==0.0.36
 redis==8.2.1

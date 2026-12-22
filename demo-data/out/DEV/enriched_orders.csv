@@ -1,0 +1,9 @@
+order_id,customer_id,product_id,region,baseamount,product_name,category,Peak surcharge
+1001,C1,P1,emea,250.00,Widget,Hardware,125.0
+1002,C2,P2,apac,120.50,Gadget,Hardware,60.0
+1003,C1,P3,emea,980.00,Service Plan,Services,490.0
+1004,C3,P1,amer,75.25,Widget,Hardware,37.5
+1005,C4,P2,apac,310.00,Gadget,Hardware,155.0
+1006,C2,P3,amer,150.00,Service Plan,Services,75.0
+1007,C5,P1,emea,60.00,Widget,Hardware,30.0
+1008,C3,P2,amer,420.00,Gadget,Hardware,210.0

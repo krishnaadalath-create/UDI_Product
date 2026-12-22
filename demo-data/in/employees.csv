@@ -1,0 +1,8 @@
+id,name,department,salary,email
+1,Alice,Engineering,95000,alice@acme.com
+2,Bob,Sales,42000,bob@acme.com
+3,Carol,Engineering,120000,carol@acme.com
+4,Dan,Support,38000,dan@acme.com
+5,Eve,Sales,67000,eve@acme.com
+6,Frank,Engineering,,frank@acme.com
+7,Grace,Finance,88000,grace@acme.com

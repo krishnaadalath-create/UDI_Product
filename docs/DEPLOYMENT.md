@@ -84,6 +84,7 @@ Strongly recommended: `UDI_REDIS_URL` (without it the SQL queue is used: single-
 | `UDI_LICENCE_ENFORCEMENT`, `UDI_LICENCE_PUBLIC_KEYS` | on, - | licensing (`LICENSING.md`) |
 | `UDI_AGENT_SIGNING_KEY` | - | needed for Secure Agents |
 | `UDI_UPLOAD_MAX_MB`, `UDI_UPLOAD_RETENTION_DAYS`, `UDI_SCAN_BACKEND`, `UDI_SCAN_REQUIRED`, `UDI_CLAMD_*` | 200, 90, none, 0 | uploads (`FILES.md`); keep the proxy body limit (`UPLOAD_MAX_BODY`, ingress `proxy-body-size`) above `UDI_UPLOAD_MAX_MB` |
+| `UDI_DATABASE_FILE_DIRS` | - | directories in which database connections may open SQLite/Access files (comma or ; separated); empty = file databases refused |
 | `UDI_ARTIFACT_DIR` / `UDI_ARTIFACT_BACKEND=s3`, `UDI_S3_*` | local dir / local | artifact store (`OBJECT_STORE.md`) |
 | `UDI_SCHEDULER_TICK_SECONDS`, `UDI_NOTIFIER_TICK_SECONDS`, `UDI_LEASE_SECONDS`, `UDI_POLL_SECONDS`, `UDI_MAX_ATTEMPTS`, `UDI_LOG_LEVEL` | 5, 5, 60, 1, 5, INFO | background processes |
 | `UDI_ALLOW_PRIVATE_DESTINATIONS`, `UDI_ALLOW_*_CONNECTORS`, `UDI_CONNECTOR_ALLOWED_HOSTS` | off | **development only**: they weaken the outbound (SSRF) protection. Never set in production unless you understand the consequence. |

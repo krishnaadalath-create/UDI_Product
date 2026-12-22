@@ -13,7 +13,8 @@ from itertools import islice
 from typing import Iterator
 
 from udi.engine import operators as ops
-from udi.engine.graph import Flow, ancestors, topological_order, validate_flow
+from udi.engine.graph import Flow, topological_order, validate_flow
+from udi.engine.reference import Reference
 from udi.engine.store import Store
 from udi.sdk import ConnectorError, ConnectorRegistry
 
@@ -65,6 +66,9 @@ class _Pipeline:
             return ops.op_join(up(by["left"]), up(by["right"]), cfg)
         if t == "lookup":
             by = {e.target_port: e for e in ins}
+            if cfg.get("reference"):  # reference read straight from a connection (table / view / query / file), keyed per batch where the connector can
+                ref = Reference(self.registry, {**cfg["reference"], "key_columns": cfg.get("ref_keys") or cfg["reference"].get("key_columns")}, self.opened, nid)
+                return ops.op_lookup_ref(up(by["main"]), ref, cfg, self.ctx, nid)
             return ops.op_lookup(up(by["main"]), up(by["ref"]), cfg, self.ctx, nid)
         if t == "union":
             return ops.op_union([up(e) for e in ins], cfg)
@@ -73,7 +77,9 @@ class _Pipeline:
         if t == "dedupe":
             return ops.op_dedupe(up(ins[0]), cfg)
         if t == "validate":
-            return ops.op_validate(up(ins[0]), cfg, self.ctx, nid)
+            refs = {i: Reference(self.registry, rule["reference"], self.opened, f"{nid} rule {i + 1}")
+                    for i, rule in enumerate(cfg.get("rules", [])) if rule.get("kind") in ops.REF_RULES}
+            return ops.op_validate(up(ins[0]), cfg, self.ctx, nid, refs)
         if t == "route":
             return ops.op_route(up(ins[0]), cfg, port)
         raise ValueError(f"cannot stream node type {t}")
@@ -206,11 +212,19 @@ class Executor:
                         break
                     continue
                 key = f"{rid}:{tid}:{seq}"
+                written = len(chunk)
                 if chunk:
-                    self._write_confirmed(sink, caps, tcfg["object"], chunk, key,
-                                      {**wopts, "first_chunk": seq == 0}, retries)
+                    res = self._write_confirmed(sink, caps, tcfg["object"], chunk, key,
+                                                {**wopts, "first_chunk": seq == 0}, retries)
+                    if res is not None and res.rejected:  # rows the TARGET refused: recorded like any other row error, the rest were written
+                        for rj in res.rejected:
+                            i = rj.get("index")
+                            rec = chunk[i] if isinstance(i, int) and 0 <= i < len(chunk) else {}
+                            ctx.error(tid, rec, str(rj.get("code") or "TARGET_REJECTED"), str(rj.get("message") or "rejected by the target"), rj.get("field"))
+                        errs, ctx.pending_errors = errs + ctx.pending_errors, []
+                        written = len(chunk) - len(res.rejected)
                 failed = sum(1 for e in errs if e["severity"] == "error")
-                self.store.commit_chunk(rid, tid, seq, sum(ctx.source_counts.values()), len(chunk), failed, errs)
+                self.store.commit_chunk(rid, tid, seq, sum(ctx.source_counts.values()), written, failed, errs)
                 seq += 1
                 sig = self._signal(rid)  # checkpoint is durable, so stopping here loses nothing
                 if sig:
@@ -223,14 +237,14 @@ class Executor:
             sink.close()
 
     @staticmethod
-    def _write_confirmed(sink, caps, obj, chunk, key, wopts, retries) -> None:
+    def _write_confirmed(sink, caps, obj, chunk, key, wopts, retries):
+        """-> the WriteResult, or None when a prior attempt already landed (its per-row rejects, if any, were not recorded then: see KNOWN_ISSUES)."""
         attempt = 0
         while True:
             if caps.idempotency and sink.reconcile(obj, key) is True:
-                return  # a prior attempt landed but its checkpoint did not: do NOT write again
+                return None  # a prior attempt landed but its checkpoint did not: do NOT write again
             try:
-                sink.write(obj, chunk, idempotency_key=key, options=wopts)
-                return
+                return sink.write(obj, chunk, idempotency_key=key, options=wopts)
             except ConnectorError as ex:
                 attempt += 1
                 if not ex.retryable or attempt > retries:

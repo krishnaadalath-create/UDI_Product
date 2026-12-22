@@ -30,6 +30,7 @@ from udi.agent import AGENT_VERSION
 from udi.agent import protocol as P
 from udi.agent.policy import AgentPolicy, LocalSecrets, PolicyDenied, SecretMissing
 from udi.sdk import ConnectionConfig, ConnectorError
+from udi.connectors.database import spec as dbfiles
 from udi.sdk.egress import policy_context
 
 log = logging.getLogger("udi.agent")
@@ -220,7 +221,7 @@ class AgentRuntime:
             fields["dest"] = self._dest_label(ins["ctype"], settings)
             self.policy.check(ins["ctype"], settings)  # LOCAL policy first: before secrets, before any connection
             merged = {**settings, **self.secrets.resolve(ins.get("secret_refs") or {})}
-            with self._counting(), policy_context(self.policy.egress_policy()):
+            with self._counting(), policy_context(self.policy.egress_policy()), dbfiles.file_dirs_context(self.policy.allowed_dirs):
                 out = self._execute(ins["op"], ins["ctype"], merged, ins.get("args") or {}, fields)
             body = json.dumps(out, default=str)
             if len(body) > self.max_payload:

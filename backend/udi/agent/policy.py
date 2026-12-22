@@ -16,7 +16,6 @@ import socket
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from sqlalchemy.engine import make_url
 
 from udi.sdk.egress import EgressDenied, EgressPolicy
 
@@ -60,20 +59,20 @@ class AgentPolicy:
                 raise PolicyDenied("an sftp connection needs a host")
             hosts.append((str(s["host"]).lower(), int(s.get("port") or 22)))
         elif ctype == "database":
+            from udi.connectors.database import spec as dbspec
+            from udi.sdk import ConnectorError
             try:
-                u = make_url(str(s.get("url", "")))
-            except Exception as e:  # noqa: BLE001
-                raise PolicyDenied("the database url is not valid") from e
-            if u.drivername.startswith("sqlite"):
-                dirs.append(os.path.dirname(os.path.abspath(u.database or "")) if u.database else "")
-            elif u.host:
-                hosts.append((u.host.lower(), u.port or 0))
-            else:
-                raise PolicyDenied("cannot determine the database host")
+                sp = dbspec.build(s)
+            except ConnectorError as e:
+                raise PolicyDenied(f"the database connection settings are not valid: {e}") from e
+            if sp.unresolved and not sp.endpoints and not sp.files:
+                raise PolicyDenied(f"cannot determine the database destination ({sp.unresolved}); give a host (or a file) the agent can check")
+            hosts += [(h.lower(), p) for h, p in sp.endpoints]
+            dirs += [os.path.dirname(os.path.abspath(f)) for f in sp.files]
         elif ctype in FILE_TYPES:
             dirs.append(str(s.get("base_dir", "")))
         # anything else that looks like a URL is a destination too (token_url, wsdl_url, ...)
-        handled = {"base_url", "endpoint_url"} | ({"url"} if ctype == "database" else set())  # already judged above
+        handled = {"base_url", "endpoint_url"} | ({"url", "jdbc_url", "odbc_connection_string", "tns_descriptor"} if ctype == "database" else set())  # judged above
         for k, v in s.items():
             if k not in handled and isinstance(v, str) and _URLISH.match(v):
                 url(v)

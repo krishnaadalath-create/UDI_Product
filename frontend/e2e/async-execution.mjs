@@ -10,7 +10,7 @@ await page.goto("http://localhost:5173/");
 await page.getByLabel("Email").fill("admin@acme.com"); await page.getByLabel("Password").fill("mp-zebra-orbit-pass-1");
 await page.getByRole("button", { name: "Sign in" }).click();
 await page.getByRole("link", { name: "Integrations", exact: true }).click();  // the landing page is the dashboard now
-await page.getByRole("link", { name: "big" }).click();
+await page.getByRole("row", { name: /big/ }).getByRole("link", { name: "canvas" }).click();  // the name now opens the mapping sheet; this script uses the canvas
 await page.locator(".react-flow__node").first().waitFor();
 const t0 = Date.now();
 await page.getByRole("button", { name: "Run", exact: true }).click();

@@ -68,7 +68,8 @@ async function designer(code, build) {
   await page.getByRole("link", { name: "Integrations" }).click();
   await page.getByRole("button", { name: "New integration" }).click();
   await page.getByLabel("Code").fill(code); await page.getByLabel("Name").fill(code);
-  await page.getByRole("button", { name: /Create and open/ }).click(); await page.locator(".react-flow").waitFor();
+  await page.getByRole("button", { name: /Create and open/ }).click(); await page.waitForURL(new RegExp(`/integrations/${code}`));
+  await page.goto(`http://localhost:5173/integrations/${code}`); await page.locator(".react-flow").waitFor();  // "Create and open" opens the mapping sheet; this script uses the canvas
   await build();
 }
 async function drop(type, x, y) { await page.getByRole("button", { name: type, exact: true }).dragTo(page.locator(".canvas"), { targetPosition: { x, y } }); }

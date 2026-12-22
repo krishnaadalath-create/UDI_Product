@@ -3,7 +3,7 @@ import json, os, re, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import httpx
-SP = Path(sys.argv[1]); ROOT = Path(sys.argv[2]); BACKEND = ROOT / "backend"; DIST = ROOT / "frontend" / "dist"
+SP = Path(sys.argv[1]); BACKEND = Path(sys.argv[2]); ROOT = BACKEND.parent; DIST = Path(sys.argv[3]) / "dist"  # same arguments as every orchestrator: <scratch> <backend> <frontend>
 sys.path.insert(0, str(BACKEND))
 import cryptography.fernet as F
 work = SP / "csp"; work.mkdir(exist_ok=True)

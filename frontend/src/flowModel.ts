@@ -124,18 +124,21 @@ export function fromDefinition(def: FlowDefinition): { nodes: DesignerNode[]; ed
 }
 
 // ---------------------------------------------------------------- form specs
-export type Col = { key: string; label: string; kind: "text" | "select"; options?: string[]; wide?: boolean };
+/** Where a drop-down gets its choices: the fields arriving at the step ("input"), the columns of the target it writes to ("target"). `when`: only for rows whose `key` equals `equals`. */
+export type ColPick = { from: "input" | "target"; when?: { key: string; equals: string } };
+export type Col = { key: string; label: string; kind: "text" | "select"; options?: string[]; wide?: boolean; pick?: ColPick };
 export type Field =
   | { kind: "text"; key: string; label: string; placeholder?: string; help?: string }
   | { kind: "select"; key: string; label: string; options: string[] }
   | { kind: "bool"; key: string; label: string }
-  | { kind: "list"; key: string; label: string; help?: string }
+  /** `pick`: offer field names in a drop-down. "" = the step's only input, "*" = every input together, else the input port (join: left / right). */
+  | { kind: "list"; key: string; label: string; help?: string; pick?: string }
   | { kind: "connection"; key: string; label: string }
   | { kind: "json"; key: string; label: string; help?: string }
   | { kind: "rows"; key: string; label: string; cols: Col[]; help?: string };
 
 const MAP_KINDS = ["source", "expr", "const"];
-const RULE_KINDS = ["required", "regex", "allowed", "maxlen", "type", "expr"];
+const RULE_KINDS = ["required", "regex", "allowed", "maxlen", "type", "expr", "exists", "not_exists"];
 
 export const FORMS: Record<NodeType, Field[]> = {
   source: [
@@ -148,21 +151,21 @@ export const FORMS: Record<NodeType, Field[]> = {
   target: [
     { kind: "connection", key: "connection", label: "Connection" },
     { kind: "text", key: "object", label: "File / table", placeholder: "out.csv" },
-    { kind: "list", key: "columns", label: "Output columns (optional)", help: "Comma separated; defines column order." },
-    { kind: "list", key: "key", label: "Record key fields", help: "Used to identify records in error reports." },
+    { kind: "list", key: "columns", label: "Output columns (optional)", help: "Defines the column order.", pick: "" },
+    { kind: "list", key: "key", label: "Record key fields", help: "Used to identify records in error reports.", pick: "" },
     { kind: "json", key: "options", label: "Connector options (optional)", help: "Write method, idempotency header, atomic file publish… depends on the connection type." },
   ],
   map: [
     { kind: "rows", key: "mappings", label: "Field mappings", help: "source = copy a field, expr = formula, const = fixed value.",
-      cols: [{ key: "target", label: "Target field", kind: "text" }, { key: "kind", label: "Type", kind: "select", options: MAP_KINDS },
-        { key: "value", label: "Value", kind: "text", wide: true }] },
+      cols: [{ key: "target", label: "Target field", kind: "text", pick: { from: "target" } }, { key: "kind", label: "Type", kind: "select", options: MAP_KINDS },
+        { key: "value", label: "Value", kind: "text", wide: true, pick: { from: "input", when: { key: "kind", equals: "source" } } }] },
     { kind: "bool", key: "keep_unmapped", label: "Keep unmapped fields" },
   ],
   filter: [{ kind: "text", key: "condition", label: "Keep records where", placeholder: "int(salary) > 1000" }],
   join: [
     { kind: "select", key: "type", label: "Join type", options: ["inner", "left", "right", "full"] },
-    { kind: "list", key: "left_keys", label: "Left keys", help: "Comma separated; paired by position with right keys." },
-    { kind: "list", key: "right_keys", label: "Right keys" },
+    { kind: "list", key: "left_keys", label: "Left keys", help: "Paired by position with the right keys.", pick: "left" },
+    { kind: "list", key: "right_keys", label: "Right keys", pick: "right" },
     { kind: "text", key: "right_prefix", label: "Prefix for clashing right-side fields" },
   ],
   lookup: [
@@ -172,14 +175,14 @@ export const FORMS: Record<NodeType, Field[]> = {
       cols: [{ key: "ref", label: "Reference field", kind: "text" }, { key: "as", label: "Output name", kind: "text" }] },
     { kind: "select", key: "on_miss", label: "When no match", options: ["null", "reject"] },
   ],
-  union: [{ kind: "list", key: "columns", label: "Output columns (optional)", help: "Default: union of input columns." }],
+  union: [{ kind: "list", key: "columns", label: "Output columns (optional)", help: "Default: union of input columns.", pick: "*" }],
   aggregate: [
-    { kind: "list", key: "group_by", label: "Group by" },
+    { kind: "list", key: "group_by", label: "Group by", pick: "" },
     { kind: "rows", key: "aggregations", label: "Aggregations",
       cols: [{ key: "target", label: "Output", kind: "text" }, { key: "func", label: "Function", kind: "select",
-        options: ["count", "sum", "min", "max", "avg"] }, { key: "field", label: "Field", kind: "text" }] },
+        options: ["count", "sum", "min", "max", "avg"] }, { key: "field", label: "Field", kind: "text", pick: { from: "input" } }] },
   ],
-  dedupe: [{ kind: "list", key: "keys", label: "Key fields (first record wins)" }],
+  dedupe: [{ kind: "list", key: "keys", label: "Key fields (first record wins)", pick: "" }],
   validate: [
     { kind: "rows", key: "rules", label: "Rules",
       help: "Parameter: regex pattern | allowed values (comma sep.) | max length | type (integer, number, date) | expression.",
@@ -301,7 +304,8 @@ export const OPTION_EXAMPLES: Record<string, Partial<Record<"source" | "target",
 /** Setting / secret names per connector type, offered as suggestions on the Connections page. */
 export const CONNECTION_HINTS: Record<string, { settings: string[]; secrets: string[] }> = {
   csv: { settings: ["base_dir"], secrets: [] }, json: { settings: ["base_dir"], secrets: [] }, excel: { settings: ["base_dir"], secrets: [] }, xml: { settings: ["base_dir"], secrets: [] },
-  database: { settings: ["url", "username"], secrets: ["password"] },
+  database: { settings: ["mode", "db_type", "host", "port", "database", "service_name", "sid", "instance", "path", "options", "jdbc_url", "tns_alias", "tns_admin", "tns_descriptor",
+    "odbc_dsn", "odbc_connection_string", "odbc_dialect", "odbc_driver", "url", "username"], secrets: ["password"] },
   rest: { settings: ["base_url", "auth_type", "username", "api_key_in", "api_key_name", "token_url", "client_id", "scope", "timeout_seconds", "rate_limit_per_second", "max_retries", "test_path", "verify_tls", "ca_bundle", "follow_redirects"],
     secrets: ["token", "password", "api_key", "client_secret"] },
   soap: { settings: ["endpoint_url", "wsdl_url", "soap_version", "namespace", "auth_type", "username", "wss_username", "wss_password_type", "timeout_seconds", "max_retries", "ca_bundle"],

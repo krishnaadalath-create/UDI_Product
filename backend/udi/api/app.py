@@ -269,6 +269,13 @@ class DiscoverIn(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
 
 
+class QueryTestIn(BaseModel):
+    environment: str
+    object: str = Field(default="query", max_length=300)
+    options: dict[str, Any] = Field(default_factory=dict)  # query / params / order_by, or columns for a table or view
+    limit: int = Field(default=20, ge=1, le=200)
+
+
 class FlowIn(BaseModel):
     code: str = Field(pattern=r"^[A-Za-z0-9_.-]{2,100}$")
     name: str
@@ -1210,6 +1217,12 @@ def create_app(settings: Settings) -> FastAPI:
         bad = [k for k in body.settings if looks_secret(k)]
         if bad:
             raise err(422, "SECRET_IN_SETTINGS", f"put {bad} under 'secrets', not 'settings'")
+        if conn.connector_type == "database" and not body.agent_id:  # address problems (bad JDBC URL, password inside a URL, unknown TNS alias) at SAVE time
+            from udi.connectors.database import spec as dbspec  # (for an agent-bound connection, files such as tnsnames.ora live on the agent: it judges them)
+            try:
+                dbspec.build(body.settings)
+            except ConnectorError as e:
+                raise err(422, "INVALID_CONFIG", str(e)) from e
         cfg = db.scalar(select(m.ConnectionEnvConfig).where(m.ConnectionEnvConfig.connection_id == conn.id,
                                                             m.ConnectionEnvConfig.environment_id == env.id))
         if not cfg:
@@ -1285,6 +1298,53 @@ def create_app(settings: Settings) -> FastAPI:
         env, cfg, c = _open(db, user, code, body.environment)
         try:
             return c.discover_schema(body.object, body.options).model_dump()
+        except ConnectorError as e:
+            raise err(422, e.code, str(e)) from e
+        finally:
+            c.close()
+
+    # --- database helpers for the designer: object picker and "test query"
+    def _db_conn(db, user, code, environment, perm):
+        env = env_by_code(db, user, environment)
+        require(db, user, perm, env)
+        env, cfg, c = _open(db, user, code, environment)
+        if not callable(getattr(c, "list_objects", None)):
+            c.close()
+            raise err(422, "UNSUPPORTED", "this connection cannot list its tables or files (type the name instead)")
+        return env, c
+
+    @app.get("/api/v1/connections/{code}/objects")
+    def db_objects(code: str, environment: str, kind: Optional[str] = None, schema: Optional[str] = None, search: str = "", limit: int = 500,
+                   user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Tables and views (database connections) or files (CSV / JSON / Excel / XML folders): names only, for the designer's pickers. Needs flow.design in that environment."""
+        env, c = _db_conn(db, user, code, environment, "flow.design")
+        try:
+            describe = getattr(c, "describe", None)  # database connections say where they point; file connections have no such summary
+            return {"items": c.list_objects(kind, schema, search, limit), "connection": describe()["describe"] if callable(describe) else None}
+        except ConnectorError as e:
+            raise err(422, e.code, str(e)) from e
+        finally:
+            c.close()
+
+    @app.post("/api/v1/connections/{code}/query-test")
+    def db_query_test(code: str, body: QueryTestIn, user: m.User = Depends(current_user), db: Session = Depends(get_db)):
+        """Runs a source definition (table, view or read-only SQL) and returns its columns, the first rows and warnings. Rows are real data, so this needs
+        data.preview in the environment (the same as previewing a flow step)."""
+        env, c = _db_conn(db, user, code, body.environment, "data.preview")
+        if not callable(getattr(c, "columns_of", None)):  # only database connections can run a query
+            c.close()
+            raise err(422, "UNSUPPORTED", "this connection is not a database connection")
+        try:
+            cols = c.columns_of(body.object, body.options)
+            sql, params, warnings = c.source_sql(body.object, body.options)
+            rows: list[dict] = []
+            for b in c.read(body.object, batch_size=body.limit, options=body.options):
+                rows.extend(b.records)
+                if len(rows) >= body.limit:
+                    break
+            audit(db, user, "connection.query_test", "connection", code, env=env.code, kind="query" if body.options.get("query") else "object", rows=len(rows[:body.limit]))
+            db.commit()
+            return {"columns": [x.view() for x in cols], "rows": rows[:body.limit], "truncated": len(rows) >= body.limit, "warnings": warnings}
         except ConnectorError as e:
             raise err(422, e.code, str(e)) from e
         finally:

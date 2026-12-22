@@ -258,3 +258,17 @@
 - `requirements.lock` was generated on Windows; pip adds platform-specific extras elsewhere. Python 3.15 and Node 26 are the tested runtimes; other versions are unverified.
 - Egress NetworkPolicies, secrets-manager integration, image signing/scanning and SBOMs are not included.
 - The compose file trusts `X-Forwarded-For` from any peer (`FORWARDED_ALLOW_IPS=*`), which is only acceptable because the API port is not published.
+
+
+## Added with database sources, targets and lookups
+- **Only SQLite and Microsoft Access (through ODBC) were available as real databases.** PostgreSQL, Oracle, SQL Server, MySQL/MariaDB and other ODBC databases were exercised only up to a real driver connection attempt (closed port); their SQL generation (quoting, IN lists, read-only transactions, savepoints, type mapping, Oracle upper-case names) has not been executed against a server.
+- **Behaviour change:** database connections now obey the outbound policy (private hosts need `UDI_ALLOW_PRIVATE_CONNECTORS=1` or a Secure Agent) and SQLite/Access files need `UDI_DATABASE_FILE_DIRS`.
+- **Behaviour change:** a database target now rejects bad rows individually and writes the rest; the previous all-or-nothing behaviour is `on_row_error=fail_chunk`.
+- No incremental (watermark) extraction, no native bulk loaders, no stored procedures as sources or targets, no DDL (UDI never creates or alters business tables; it does create its own `udi_write_ledger`).
+- Upsert is correct for one writer per table; concurrent writers of the same keys can have rows rejected by the unique key.
+- Generic ODBC relies on statement-level atomicity to isolate refused rows (use `fail_chunk` for PostgreSQL over ODBC); some drivers report column metadata wrongly (Access: nullability).
+- A crash between a chunk's committed write and its checkpoint loses that chunk's per-row reject records (the rows themselves are correct).
+- The read-only SQL guard is keyword-based: it can refuse a harmless query that uses a reserved word as an unquoted name (quote it), and it cannot see side effects of functions called by a SELECT.
+- References through a Secure Agent are loaded once (200,000-row limit) when the flow runs on the control plane.
+- The mapping sheet's lookups still use a separate source step (reference read fully).
+- `backend/requirements.txt` in this working copy contains five pasted PowerShell lines (environment variables, including an administrator password); pip and the Docker build cannot read the file until they are removed (`test_every_line_of_requirements_txt_is_a_requirement` fails until then).

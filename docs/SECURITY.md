@@ -67,3 +67,12 @@ SQL injection review: the database connector uses SQLAlchemy Core with reflected
 * Penetration test by a third party; load/abuse testing of the login endpoint at scale (the rate limiter is in-process memory, so it is per API process: **behind several API processes use a shared limiter or the proxy's**).
 * Multi-factor authentication (delegate to the identity provider by enforcing SSO), password breach-list lookups, session binding to device, WebAuthn.
 * Secrets in an external vault (KMS/HashiCorp); the built-in store uses a configured Fernet key.
+
+
+## Database connections (decisions #107-111)
+
+Database connections follow the outbound policy like every other connector (they did not before this release), including every address behind an Oracle TNS alias; file
+databases are confined to `UDI_DATABASE_FILE_DIRS`. Credentials are never accepted inside addresses (refused at save time) and are added to ODBC strings with escaping. Source
+SQL is limited to one read-only SELECT by a literal-aware guard and runs in a read-only transaction where the database supports one: **defence in depth; the control is a
+read-only database login for source connections.** Table and column names reach SQL only after being found in the database's catalogue, quoted; values are always bound.
+The "test query" endpoint returns real rows and therefore needs `data.preview`; database error messages are stripped of the row values some databases echo. See DATABASE.md.

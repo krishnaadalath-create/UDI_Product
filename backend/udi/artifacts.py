@@ -46,9 +46,21 @@ def clean_path(path: str) -> str:
     return "/".join(parts)
 
 
+def _long_path_root(p: Path) -> Path:
+    """Windows refuses paths over 260 characters unless they carry the extended-length prefix (\\\\?\\) or the machine enables long paths (it is off by
+    default). Artifact keys are long (organisation/environment/file ids, three UUIDs, then a temp-file name) and the store often sits in a deep folder, so an
+    upload fails with "file not found" for the sake of a single character. Every path is built from the root, so prefixing the root covers them all."""
+    if os.name != "nt":
+        return p
+    s = str(p)
+    if s.startswith("\\\\?\\"):
+        return p
+    return Path("\\\\?\\UNC\\" + s[2:]) if s.startswith("\\\\") else Path("\\\\?\\" + s)
+
+
 class LocalArtifactStore:
     def __init__(self, root: str | os.PathLike):
-        self.root = Path(root).resolve()
+        self.root = _long_path_root(Path(root).resolve())
         self.root.mkdir(parents=True, exist_ok=True)
 
     def _p(self, path: str) -> Path:
@@ -164,7 +176,7 @@ class LocalArtifactStore:
             raise ArtifactError(f"artifact failed its integrity check: {path}")
 
     def describe(self) -> dict:
-        return {"backend": "local", "directory": str(self.root), "encryption": "none (protect the directory with disk encryption and permissions)",
+        return {"backend": "local", "directory": str(self.root).removeprefix("\\\\?\\"), "encryption": "none (protect the directory with disk encryption and permissions)",
                 "shared_volume_required_for_multiple_nodes": True}
 
     def check(self) -> dict:

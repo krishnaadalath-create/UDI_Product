@@ -1,7 +1,7 @@
 """Excel (.xlsx) reader using openpyxl read-only streaming mode. Options: sheet (name), header_row (1)."""
 from pathlib import Path
 
-from udi.connectors.files_common import resolve_existing as resolve, schema_from_rows, validate_base
+from udi.connectors.files_common import list_files, resolve_existing as resolve, schema_from_rows, validate_base
 from udi.sdk import Capabilities, ConnectionConfig, Connector, ConnectorError, RecordBatch
 
 
@@ -48,6 +48,10 @@ class ExcelConnector(Connector):
                 yield dict(zip(cols, row))
         finally:
             wb.close()
+
+    def list_objects(self, kind=None, schema=None, search="", limit=500) -> list[dict]:
+        """Files in base_dir for the designer's drop-down."""
+        return list_files(self.base, (".xlsx", ".xlsm"), kind, search, max(1, min(int(limit), 2000)))
 
     def discover_schema(self, object_name, options=None):
         g = self._rows(object_name, options)

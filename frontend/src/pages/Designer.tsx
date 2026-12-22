@@ -9,6 +9,7 @@ import { useAuth } from "../auth";
 import { ErrorBanner, StatusBadge } from "../components/ui";
 import { NodeCard, type UNode } from "../components/NodeCard";
 import { Properties } from "../components/Properties";
+import { toFlowGraph, useFieldContext } from "../useFieldContext";
 import type { SuggestInputs } from "../components/SuggestPanel";
 import { PreviewResultView } from "../components/PreviewPanel";
 import {
@@ -225,6 +226,7 @@ function Canvas() {
   }
 
   const defKey = JSON.stringify({ ...toDefinition(toDesigner(nodes), edges as never), ui: undefined });
+  const fieldCtx = useFieldContext(useMemo(() => toFlowGraph(nodes, edges), [nodes, edges]), env, selected);  // field / file / table drop-downs for the selected step
 
   async function runPreview(ids: string[]) {
     if (!ids.length) return;
@@ -304,7 +306,7 @@ function Canvas() {
           <h3>Properties</h3>
           {sel ? (<>
             <p className="muted small">{LABEL[sel.data.nodeType]}</p>
-            <Properties key={sel.id} id={sel.id} type={sel.data.nodeType} config={sel.data.config} connections={conns} disabled={!canEdit}
+            <Properties key={sel.id} id={sel.id} type={sel.data.nodeType} config={sel.data.config} connections={conns} disabled={!canEdit} environment={env} fieldCtx={fieldCtx}
               onChange={(c) => updateConfig(sel.id, c)} onDelete={() => remove(sel.id)} onRename={(to) => rename(sel.id, to)}
               loadSuggestions={sel.data.nodeType === "map" ? () => suggestionInputs(sel.id) : undefined} />
             {canPreview && <button className="preview-btn" disabled={pvBusy} onClick={() => { setPvNode(sel.id); runPreview([sel.id]); }}>

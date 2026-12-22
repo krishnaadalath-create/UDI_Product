@@ -6,3 +6,6 @@ dist/
 __pycache__/
 .pytest_cache/
 backend/artifacts/
+
+# local dev secrets written by backend/start_dev.ps1
+backend/.dev-env

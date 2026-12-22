@@ -3,16 +3,30 @@ import { FORMS, OPTION_EXAMPLES, ROW_ADAPTERS, splitList, type Col, type Field, 
 import { api, type Connection, type ManagedFile, type TemplateSummary } from "../api";
 import { useLoad } from "./ui";
 import { SuggestPanel, type SuggestInputs } from "./SuggestPanel";
+import { DbSourceEditor, DbTargetEditor, LookupEditor, ValidateRulesEditor, useObjects } from "./DatabaseEditors";
+import { ColumnSelect, ColumnsSelect, ObjectPicker } from "./Pickers";
+import type { FieldCtx } from "../useFieldContext";
+import type { PickerObject } from "../objectSearch";
 
 type Cfg = Record<string, unknown>;
 
-/** Source object for a managed_files connection: suggests the names of uploaded files (a name always means its latest upload). */
+/** Source object for a managed_files connection: a drop-down of the uploaded files (a name always means its latest upload; #id means exactly that file). */
 function FileObjectField({ label, value, onChange, help }: { label: string; value: string; onChange: (v: string) => void; help?: string }) {
   const files = useLoad(() => api<{ items: ManagedFile[] }>("/files?limit=200&sort=name&order=asc"), []);
-  const names = [...new Set((files.data?.items ?? []).map((f) => f.name))];
-  return <label>{label}<input value={value} list="udi-uploaded-files" onChange={(e) => onChange(e.target.value)} placeholder="uploaded file name, or #file-id" />
-    <datalist id="udi-uploaded-files">{names.map((n) => <option key={n} value={n} />)}</datalist>
-    <small className="muted">{help ?? "A name means the most recent upload with that name; #id means exactly that file."}</small></label>;
+  const items: PickerObject[] = [...new Set((files.data?.items ?? []).map((f) => f.name))].map((name) => ({ name, schema: null, kind: "file" as const }));
+  return <ObjectPicker label={label} kind="file" value={value} onChange={onChange} objects={{ items, error: files.error, loading: files.loading }}
+    placeholder="Search an uploaded file, or type #file-id" hint={help ?? "A name means the most recent upload with that name; #id means exactly that file."} />;
+}
+
+/** The connection types whose files the server can list (the folder of a CSV / JSON / Excel / XML connection). */
+const FILE_LISTING = ["csv", "json", "excel", "xml"];
+
+/** Source or target object for a file connection: a drop-down of the files in its folder. A new output file can simply be typed. */
+function ConnectionFileField({ connection, environment, label, value, onChange, placeholder, isTarget }: { connection: string; environment: string; label: string; value: string;
+  onChange: (v: string) => void; placeholder?: string; isTarget: boolean }) {
+  const objs = useObjects(connection, environment);
+  return <ObjectPicker label={label} kind="file" value={value} onChange={onChange} objects={objs} placeholder={placeholder}
+    hint={isTarget ? "Pick a file to write over or add to, or type a new file name." : undefined} />;
 }
 
 function ListInput({ label, value, onCommit, help }: { label: string; value: string[]; onCommit: (v: string[]) => void; help?: string }) {
@@ -46,7 +60,7 @@ function JsonInput({ label, help, value, onCommit, examples }: { label: string; 
   );
 }
 
-function RowsEditor({ field, type, value, onChange }: { field: Extract<Field, { kind: "rows" }>; type: NodeType; value: Cfg[]; onChange: (v: Cfg[]) => void }) {
+function RowsEditor({ field, type, value, onChange, fieldCtx }: { field: Extract<Field, { kind: "rows" }>; type: NodeType; value: Cfg[]; onChange: (v: Cfg[]) => void; fieldCtx?: FieldCtx }) {
   const ad = ROW_ADAPTERS[type];
   const rows = value.map((r) => (ad ? ad.in(r) : r));
   const emit = (next: Cfg[]) => onChange(next.map((r) => (ad ? ad.out(r) : r)));
@@ -59,7 +73,10 @@ function RowsEditor({ field, type, value, onChange }: { field: Extract<Field, { 
           {field.cols.map((c) => c.kind === "select"
             ? <label key={c.key}>{c.label}<select value={String(r[c.key] ?? "")} onChange={(e) => emit(rows.map((x, j) => j === i ? { ...x, [c.key]: e.target.value } : x))}>
               {c.options!.map((o) => <option key={o}>{o}</option>)}</select></label>
-            : <label key={c.key}>{c.label}<input value={String(r[c.key] ?? "")} onChange={(e) => emit(rows.map((x, j) => j === i ? { ...x, [c.key]: e.target.value } : x))} /></label>)}
+            : c.pick && fieldCtx && (!c.pick.when || String(r[c.pick.when.key] ?? "") === c.pick.when.equals)  // a field of the incoming records, or a column of the target
+              ? <ColumnSelect key={c.key} label={c.label} value={String(r[c.key] ?? "")} columns={c.pick.from === "target" ? fieldCtx.target : fieldCtx.input()}
+                  onChange={(v) => emit(rows.map((x, j) => j === i ? { ...x, [c.key]: v } : x))} />
+              : <label key={c.key}>{c.label}<input value={String(r[c.key] ?? "")} onChange={(e) => emit(rows.map((x, j) => j === i ? { ...x, [c.key]: e.target.value } : x))} /></label>)}
           <button type="button" onClick={() => emit(rows.filter((_, j) => j !== i))}>Remove</button>
         </div>))}
       <button type="button" onClick={() => emit([...rows, blank()])}>+ Add</button>
@@ -67,30 +84,39 @@ function RowsEditor({ field, type, value, onChange }: { field: Extract<Field, { 
   );
 }
 
-export function Properties({ id, type, config, connections, disabled, onChange, onDelete, onRename, loadSuggestions }: {
-  id: string; type: NodeType; config: Cfg; connections: Connection[]; disabled: boolean; loadSuggestions?: () => Promise<SuggestInputs>;
+export function Properties({ id, type, config, connections, disabled, onChange, onDelete, onRename, loadSuggestions, environment = "", fieldCtx }: {
+  id: string; type: NodeType; config: Cfg; connections: Connection[]; disabled: boolean; loadSuggestions?: () => Promise<SuggestInputs>; environment?: string; fieldCtx?: FieldCtx;
   onChange: (c: Cfg) => void; onDelete: () => void; onRename: (newId: string) => string | null;
 }) {
   const [name, setName] = useState(id);
   const [nameErr, setNameErr] = useState<string | null>(null);
   useEffect(() => { setName(id); setNameErr(null); }, [id]);
   const set = (k: string, v: unknown) => onChange({ ...config, [k]: v });
+  const isDb = (type === "source" || type === "target") && connections.find((c) => c.code === config.connection)?.connector_type === "database";
+  const custom = type === "lookup" || type === "validate";  // these node types have their own editors (database / file references, exists checks)
+  const fields = FORMS[type].filter((f) => !custom && !(isDb && (f.key === "object" || f.key === "options")));
   return (
     <fieldset disabled={disabled} className="plain props">
       <label>Node id<input value={name} onChange={(e) => setName(e.target.value)} aria-invalid={!!nameErr}
         onBlur={() => { if (name !== id) { const e = onRename(name); setNameErr(e); if (e) setName(id); } }} />
         {nameErr && <small className="err">{nameErr}</small>}</label>
-      {FORMS[type].map((f) => {
+      {fields.map((f) => {
         const v = config[f.key];
         switch (f.kind) {
-          case "text": if (f.key === "object" && type === "source" && connections.find((c) => c.code === config.connection)?.connector_type === "managed_files")
-            return <FileObjectField key={f.key} label={f.label} value={String(v ?? "")} onChange={(x) => set(f.key, x)} />;
+          case "text": if (f.key === "object" && (type === "source" || type === "target")) {
+            const ct = connections.find((c) => c.code === config.connection)?.connector_type ?? "";
+            if (type === "source" && ct === "managed_files") return <FileObjectField key={f.key} label={f.label} value={String(v ?? "")} onChange={(x) => set(f.key, x)} />;
+            if (FILE_LISTING.includes(ct)) return <ConnectionFileField key={f.key} connection={String(config.connection)} environment={environment} label={f.label} value={String(v ?? "")}
+              onChange={(x) => set(f.key, x)} placeholder={f.placeholder} isTarget={type === "target"} />;
+          }
           return <label key={f.key}>{f.label}<input value={String(v ?? "")} placeholder={f.placeholder} onChange={(e) => set(f.key, e.target.value)} />
             {f.help && <small className="muted">{f.help}</small>}</label>;
           case "select": return <label key={f.key}>{f.label}<select value={String(v ?? f.options[0])} onChange={(e) => set(f.key, e.target.value)}>
             {f.options.map((o) => <option key={o}>{o}</option>)}</select></label>;
           case "bool": return <label key={f.key} className="check"><input type="checkbox" checked={!!v} onChange={(e) => set(f.key, e.target.checked)} />{f.label}</label>;
-          case "list": return <ListInput key={f.key} label={f.label} help={f.help} value={(v as string[] | undefined) ?? []} onCommit={(x) => set(f.key, x)} />;
+          case "list": return f.pick !== undefined && fieldCtx
+            ? <ColumnsSelect key={f.key} label={f.label} hint={f.help} value={(v as string[] | undefined) ?? []} onChange={(x) => set(f.key, x)} columns={fieldCtx.input(f.pick || undefined)} />
+            : <ListInput key={f.key} label={f.label} help={f.help} value={(v as string[] | undefined) ?? []} onCommit={(x) => set(f.key, x)} />;
           case "connection": return <label key={f.key}>{f.label}<select value={String(v ?? "")} onChange={(e) => set(f.key, e.target.value)}>
             <option value="">— select —</option>{connections.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.connector_type})</option>)}</select></label>;
           case "json": {
@@ -100,9 +126,13 @@ export function Properties({ id, type, config, connections, disabled, onChange, 
               const next = { ...config }; if (x === undefined) delete next[f.key]; else next[f.key] = x; onChange(next);
             }} />;
           }
-          case "rows": return <RowsEditor key={f.key} field={f} type={type} value={(v as Cfg[] | undefined) ?? []} onChange={(x) => set(f.key, x)} />;
+          case "rows": return <RowsEditor key={f.key} field={f} type={type} value={(v as Cfg[] | undefined) ?? []} onChange={(x) => set(f.key, x)} fieldCtx={fieldCtx} />;
         }
       })}
+      {isDb && type === "source" && <DbSourceEditor config={config} onChange={onChange} environment={environment} />}
+      {isDb && type === "target" && <DbTargetEditor config={config} onChange={onChange} environment={environment} />}
+      {type === "lookup" && <LookupEditor config={config} onChange={onChange} connections={connections} environment={environment} fieldCtx={fieldCtx} />}
+      {type === "validate" && <ValidateRulesEditor rules={(config.rules as Record<string, unknown>[] | undefined) ?? []} onChange={(r) => set("rules", r)} connections={connections} environment={environment} fieldCtx={fieldCtx} />}
       {type === "map" && loadSuggestions && !disabled && <SuggestPanel config={config} onChange={onChange} load={loadSuggestions} />}
       {type === "map" && <TemplatePanel config={config} onChange={onChange} />}
       <button type="button" className="danger" onClick={onDelete}>Delete node</button>

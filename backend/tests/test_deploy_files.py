@@ -128,3 +128,17 @@ def test_seed_only_grants_a_missing_permission_without_any_admin_details(tmp_pat
     with Session(eng) as s:
         assert "sso.manage" in {p.permission_code for p in s.scalar(select(Role).where(Role.name == "Administrator")).permissions}
     assert run("acme", "Acme", "boss@example.com").returncode != 0  # a new admin with no password is refused, never created blank
+
+
+def test_every_line_of_requirements_txt_is_a_requirement():
+    """pip (and therefore the Docker build) stops at the first line that is not a requirement."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    bad = []
+    for n, line in enumerate((ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8").splitlines(), 1):
+        t = line.split("#")[0].strip()
+        if t:
+            try:
+                Requirement(t)
+            except InvalidRequirement:
+                bad.append(f"line {n}: {t[:30]}…")
+    assert not bad, f"requirements.txt contains lines pip cannot read: {bad}"

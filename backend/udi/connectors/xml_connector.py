@@ -21,7 +21,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterator, Optional
 
-from udi.connectors.files_common import resolve, validate_base
+from udi.connectors.files_common import list_files, resolve, validate_base
 from udi.files import detect as D
 from udi.sdk import Capabilities, ConnectionConfig, Connector, ConnectorError, FieldSchema, ObjectSchema, RecordBatch, WriteResult
 
@@ -108,6 +108,10 @@ class XmlConnector(Connector):
             return p, D.detect_xml(str(p), {"record_path": rec} if rec else {})
         except D.DetectError as e:
             raise ConnectorError(e.message, e.code) from e
+
+    def list_objects(self, kind=None, schema=None, search="", limit=500) -> list[dict]:
+        """Files in base_dir for the designer's drop-down."""
+        return list_files(self.base, (".xml",), kind, search, max(1, min(int(limit), 2000)))
 
     def discover_schema(self, object_name: str, options: dict | None = None) -> ObjectSchema:
         _, det = self._detect(object_name, options)

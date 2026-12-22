@@ -34,6 +34,7 @@ class Capabilities(BaseModel):
     async_jobs: bool = False
     auth_methods: list[str] = Field(default_factory=list)
     secure_agent_compatible: bool = False
+    keyed_lookup: bool = False  # can answer "rows whose key is one of these" (reference data for lookups and exists-rules) without reading everything
     max_batch_size: Optional[int] = None
 
 
@@ -57,6 +58,8 @@ class WriteResult(BaseModel):
     written: int
     skipped_duplicate: bool = False  # True when idempotency key was already applied
     external_ids: list[str] = Field(default_factory=list)
+    # records the TARGET refused (bad type, too long, constraint): {"index": position in the chunk, "field", "code", "message"}. The rest were written.
+    rejected: list[dict] = Field(default_factory=list)
 
 
 class ConnectionConfig(BaseModel):

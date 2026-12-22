@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Iterator, Optional
 
+from udi.connectors.files_common import list_files
 from udi.sdk import (Capabilities, ConnectionConfig, Connector, ConnectorError, FieldSchema,
                      ObjectSchema, RecordBatch, WriteResult)
 
@@ -52,6 +53,10 @@ class CsvConnector(Connector):
         if not p.is_file():
             raise ConnectorError(f"file not found: {name}", "NOT_FOUND")
         return p
+
+    def list_objects(self, kind=None, schema=None, search="", limit=500) -> list[dict]:
+        """Files in base_dir for the designer's drop-down."""
+        return list_files(self.base, (".csv", ".tsv", ".txt"), kind, search, max(1, min(int(limit), 2000)))
 
     def discover_schema(self, object_name: str, options: dict | None = None) -> ObjectSchema:
         p = self._existing(object_name)

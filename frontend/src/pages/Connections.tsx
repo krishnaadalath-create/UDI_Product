@@ -3,6 +3,7 @@ import { api, type AvailableAgent, type Connection, type Env } from "../api";
 import { useAuth } from "../auth";
 import { CONNECTION_HINTS } from "../flowModel";
 import { Empty, ErrorBanner, StatusBadge, fmtTime, useLoad } from "../components/ui";
+import { DatabaseConnectionForm } from "../components/DatabaseEditors";
 
 type KV = { k: string; v: string };
 
@@ -34,6 +35,11 @@ function EnvConfig({ conn, env, onSaved }: { conn: Connection; env: Env; onSaved
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const editable = can("connection.manage", env.code);
+  const isDb = conn.connector_type === "database";
+  const [raw, setRaw] = useState(false);
+  const asObj = Object.fromEntries(settings.filter((s) => s.k).map((s) => [s.k, s.v]));
+  const setFromObj = (o: Record<string, string>) => setSettings(Object.entries(o).filter(([, v]) => v !== "").map(([k, v]) => ({ k, v })));
+  const pw = secrets.find((s) => s.k === "password")?.v ?? "";
 
   async function run(fn: () => Promise<string>) {
     setBusy(true); setMsg(null);
@@ -60,14 +66,20 @@ function EnvConfig({ conn, env, onSaved }: { conn: Connection; env: Env; onSaved
         {cur?.agent_name && <span className="badge neutral" title="Runs inside your network">via agent {cur.agent_name}</span>}
         {cur?.last_tested_at && <span className="muted small">tested {fmtTime(cur.last_tested_at)}</span>}</div>
       <fieldset disabled={!editable || busy} className="plain">
-        <KVEditor label="Settings" rows={settings} onChange={setSettings} suggestions={CONNECTION_HINTS[conn.connector_type]?.settings} listId={`s-${conn.code}-${env.code}`} />
+        {isDb && !raw
+          ? <DatabaseConnectionForm settings={asObj} onChange={setFromObj} />
+          : <KVEditor label="Settings" rows={settings} onChange={setSettings} suggestions={CONNECTION_HINTS[conn.connector_type]?.settings} listId={`s-${conn.code}-${env.code}`} />}
+        {isDb && <label className="check small"><input type="checkbox" checked={raw} onChange={(e) => setRaw(e.target.checked)} />Edit the raw settings</label>}
         {(agents.data?.items.length ?? 0) > 0 && (
           <label>Run through a Secure Agent<select value={agentId} onChange={(e) => setAgentId(e.target.value)}>
             <option value="">— no: connect directly from UDI —</option>{agents.data!.items.map((a) => <option key={a.id} value={a.id}>{a.name}{a.online ? "" : " (offline)"}</option>)}</select>
             <small className="muted">Use an agent for systems inside your network. Credentials then stay on the agent.</small></label>)}
         {agentId
           ? <KVEditor label="Secret references (names resolved on the agent)" rows={refs} onChange={setRefs} suggestions={CONNECTION_HINTS[conn.connector_type]?.secrets} listId={`r-${conn.code}-${env.code}`} />
-          : <KVEditor label="Secrets (write-only)" rows={secrets} onChange={setSecrets} secret suggestions={CONNECTION_HINTS[conn.connector_type]?.secrets} listId={`k-${conn.code}-${env.code}`} />}
+          : isDb && !raw
+            ? <label>Password (write-only){cur?.has_secret && <span className="muted small"> · a password is stored; leave empty to keep it</span>}
+                <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setSecrets(e.target.value ? [{ k: "password", v: e.target.value }] : [])} /></label>
+            : <KVEditor label="Secrets (write-only)" rows={secrets} onChange={setSecrets} secret suggestions={CONNECTION_HINTS[conn.connector_type]?.secrets} listId={`k-${conn.code}-${env.code}`} />}
       </fieldset>
       {msg && <div className={`banner ${msg.ok ? "ok" : "bad"}`} role="status">{msg.text}</div>}
       {editable ? <div className="row"><button className="primary" disabled={busy}>Save</button>

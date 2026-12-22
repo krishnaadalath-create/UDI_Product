@@ -1,4 +1,4 @@
-# Implementation Status (as of 2026-12-19, after the deployment files)
+# Implementation Status (as of 2026-12-22, after database sources, targets and lookups)
 
 ## Done and tested (49 passing tests: `cd backend && python -m pytest`)
 **Engine (slice 1):** Connector SDK, safe expressions, graph validation, operators (map/filter/join/lookup/
@@ -258,3 +258,12 @@ and unbounded session-row growth (scheduler housekeeping). Measured on one machi
 api, worker, scheduler, notifier, web), `.env.example`, `deploy/k8s/` (Kustomize: deployments, services, ingress, HPAs, PDBs, NetworkPolicy, migration Job), `.github/workflows/ci.yml` (backend, frontend,
 security, postgres, compose-smoke, kubernetes-manifests), `scripts/smoke.py`, `scripts/compose_smoke.sh`, `scripts/make_lock.py`. Code changes it needed: `/readyz`, `bootstrap --seed-only`, bootstrap no longer
 requires the password variable when the admin exists, `psycopg` in the requirements, requirements split. Migration: none.
+
+
+## Added: databases as source, target and reference data (after the deployment files) - docs/DATABASE.md, decisions #107-114
+`udi/connectors/database/` (address resolver for host/port, JDBC, Oracle TNS, ODBC and URL; read-only SQL guard; SQLAlchemy and ODBC backends; type conversion; connector with table/view/query
+sources, insert/upsert/update targets with per-row rejects, keyed lookups), `udi/engine/reference.py` (lookups and exists/not-exists rules read straight from a connection), executor support for
+target-side row rejects, flow validation for references, API `GET /connections/{code}/objects` and `POST /connections/{code}/query-test`, save-time validation of database settings, the Secure
+Agent's destination policy for every mode. UI: database connection form (all modes, password as a write-only field), database source editor (table / view / SQL with parameters, order, Test),
+target editor (write method, keys, row-error policy, replace-all), lookup editor (reference from a connection), validation rules editor (exists / not exists). New dependencies: python-oracledb,
+PyMySQL, pyodbc (+ unixODBC in the image). **Verified against SQLite and Microsoft Access (ODBC) only; PostgreSQL, Oracle, SQL Server and MySQL servers were not available.**

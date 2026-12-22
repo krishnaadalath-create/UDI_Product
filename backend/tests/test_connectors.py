@@ -82,11 +82,17 @@ def test_db_write_is_atomic_idempotent_and_reconcilable(db):
     assert c.write("dst", [{"id": 1, "name": "a"}], idempotency_key="k1").written == 1
     assert c.write("dst", [{"id": 1, "name": "a"}], idempotency_key="k1").skipped_duplicate
     assert c.reconcile("dst", "k1") is True
-    with pytest.raises(ConnectorError):  # PK violation rolls back rows AND ledger entry
-        c.write("dst", [{"id": 2, "name": "b"}, {"id": 1, "name": "dup"}], idempotency_key="k2")
+    # on_row_error=fail_chunk (the original contract): a PK violation rolls back the rows AND the ledger entry
+    with pytest.raises(ConnectorError):
+        c.write("dst", [{"id": 2, "name": "b"}, {"id": 1, "name": "dup"}], idempotency_key="k2", options={"on_row_error": "fail_chunk"})
     assert c.reconcile("dst", "k2") is False
     with create_engine(db).connect() as conn:
         assert conn.execute(text("select count(*) from dst")).scalar() == 1
+    # default (on_row_error=reject): the refused row is reported, the good row is written, and the chunk is recorded exactly once
+    r = c.write("dst", [{"id": 2, "name": "b"}, {"id": 1, "name": "dup"}], idempotency_key="k3")
+    assert r.written == 1 and [x["index"] for x in r.rejected] == [1] and r.rejected[0]["code"] == "DB_REJECTED" and c.reconcile("dst", "k3") is True
+    with create_engine(db).connect() as conn:
+        assert conn.execute(text("select count(*) from dst")).scalar() == 2
 
 
 def test_db_to_db_flow_end_to_end_with_resume(db, tmp_path):

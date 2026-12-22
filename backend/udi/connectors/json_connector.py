@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Iterator
 
-from udi.connectors.files_common import resolve_existing as resolve, schema_from_rows, validate_base
+from udi.connectors.files_common import list_files, resolve_existing as resolve, schema_from_rows, validate_base
 from udi.sdk import Capabilities, ConnectionConfig, Connector, ConnectorError, RecordBatch
 
 
@@ -47,6 +47,10 @@ class JsonConnector(Connector):
             raise ConnectorError("top-level JSON must be an array of objects", "BAD_SHAPE")
         for o in data:
             yield _flat(o)
+
+    def list_objects(self, kind=None, schema=None, search="", limit=500) -> list[dict]:
+        """Files in base_dir for the designer's drop-down."""
+        return list_files(self.base, (".json", ".jsonl", ".ndjson"), kind, search, max(1, min(int(limit), 2000)))
 
     def discover_schema(self, object_name, options=None):
         rows, cols = [], []

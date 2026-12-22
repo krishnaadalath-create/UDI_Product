@@ -136,6 +136,51 @@ def op_lookup(main: Iterator[Rec], ref: Iterator[Rec], cfg: dict, ctx: PipelineC
         yield out
 
 
+REF_BATCH = 500  # main records per reference query (and per prefetch for exists-rules)
+
+
+def _batches(up: Iterator[Rec], n: int) -> Iterator[list[Rec]]:
+    buf: list[Rec] = []
+    for r in up:
+        buf.append(r)
+        if len(buf) >= n:
+            yield buf
+            buf = []
+    if buf:
+        yield buf
+
+
+def op_lookup_ref(main: Iterator[Rec], ref, cfg: dict, ctx: PipelineContext, nid: str) -> Iterator[Rec]:
+    """Lookup against a connection reference (a database table/view/query is asked per batch of records; files are indexed once). Record order is kept.
+    on_miss: null (fields become empty) | reject | default (fields get `default`); on_multiple: first | reject (ambiguous reference data)."""
+    keys = cfg["keys"]
+    fields = cfg.get("fields") or []
+    on_miss, on_multiple = cfg.get("on_miss", "null"), cfg.get("on_multiple", "first")
+    for batch in _batches(main, int(cfg.get("batch_size") or REF_BATCH)):
+        raw = [tuple(r.get(k) for k in keys) for r in batch]
+        found = ref.rows_for(raw)
+        for m, k in zip(batch, raw):
+            nk = ref.norm(k)
+            hits = found.get(nk, []) if nk is not None else []
+            if not hits:
+                if on_miss == "reject":
+                    ctx.error(nid, m, "LOOKUP_MISS", f"no reference row for {', '.join(f'{a}={b}' for a, b in zip(keys, k))}")
+                    continue
+                out = dict(m)
+                for f in fields:
+                    out[f.get("as") or f["ref"]] = f.get("default") if on_miss == "default" else None
+                yield out
+                continue
+            if len(hits) > 1 and on_multiple == "reject":
+                ctx.error(nid, m, "LOOKUP_AMBIGUOUS", f"{len(hits)} reference rows match {', '.join(f'{a}={b}' for a, b in zip(keys, k))}")
+                continue
+            hit = hits[0]
+            out = dict(m)
+            for f in fields:
+                out[f.get("as") or f["ref"]] = hit.get(f["ref"], next((v for kk, v in hit.items() if kk.lower() == str(f["ref"]).lower()), None))
+            yield out
+
+
 def op_union(inputs: list[Iterator[Rec]], cfg: dict) -> Iterator[Rec]:
     peeked, cols = [], list(cfg.get("columns", []))
     for it in inputs:
@@ -184,6 +229,29 @@ def op_dedupe(up: Iterator[Rec], cfg: dict) -> Iterator[Rec]:
         yield r
 
 
+REF_RULES = ("exists", "not_exists")
+
+
+def rule_fields(rule: dict) -> list[str]:
+    f = rule.get("fields") or ([rule["field"]] if rule.get("field") else [])
+    return [str(x) for x in f]
+
+
+def _check_ref_rule(rule: dict, r: Rec, ref, found: dict) -> str | None:
+    fs = rule_fields(rule)
+    vals = tuple(r.get(f) for f in fs)
+    nk = ref.norm(vals)
+    if nk is None:  # an empty key is the job of a "required" rule, not of a reference check
+        return None
+    hit = bool(found.get(nk))
+    label = ", ".join(f"{f}={v}" for f, v in zip(fs, vals))
+    if rule["kind"] == "exists" and not hit:
+        return f"{label} not found in {rule.get('reference', {}).get('object', 'the reference')}"
+    if rule["kind"] == "not_exists" and hit:
+        return f"{label} already exists in {rule.get('reference', {}).get('object', 'the reference')}"
+    return None
+
+
 def _check_rule(rule: dict, r: Rec) -> str | None:
     kind, f, v = rule["kind"], rule.get("field"), None
     v = r.get(f) if f else None
@@ -213,17 +281,25 @@ def _check_rule(rule: dict, r: Rec) -> str | None:
     raise ValueError(f"unknown rule kind {kind}")
 
 
-def op_validate(up: Iterator[Rec], cfg: dict, ctx: PipelineContext, nid: str) -> Iterator[Rec]:
+def op_validate(up: Iterator[Rec], cfg: dict, ctx: PipelineContext, nid: str, refs: dict | None = None) -> Iterator[Rec]:
+    """refs: {rule index: Reference} for exists / not_exists rules; those are answered for a whole batch of records at once."""
     rules = cfg.get("rules", [])
-    for r in up:
+    refs = refs or {}
+    for batch in (_batches(up, REF_BATCH) if refs else ([r] for r in up)):
+        found = {i: ref.rows_for([tuple(r.get(f) for f in rule_fields(rules[i])) for r in batch]) for i, ref in refs.items()}
+        yield from _validate_batch(batch, rules, refs, found, ctx, nid)
+
+
+def _validate_batch(batch: list[Rec], rules: list[dict], refs: dict, found: dict, ctx: PipelineContext, nid: str) -> Iterator[Rec]:
+    for r in batch:
         reject = False
-        for rule in rules:
-            msg = _check_rule(rule, r)
+        for i, rule in enumerate(rules):
+            msg = _check_ref_rule(rule, r, refs[i], found[i]) if rule.get("kind") in REF_RULES else _check_rule(rule, r)
             if msg is None:
                 continue
             sev, action = rule.get("severity", "error"), rule.get("action", "reject")
-            ctx.error(nid, r, rule.get("code", f"VALIDATION_{rule['kind'].upper()}"), rule.get("message", msg),
-                      rule.get("field"), sev)
+            ctx.error(nid, r, rule.get("code", f"VALIDATION_{rule['kind'].upper()}"), rule.get("message") or msg,
+                      rule.get("field") or (rule_fields(rule) or [None])[0], sev)
             if action == "stop":
                 raise StopIntegration(msg)
             if sev == "error" and action == "reject":

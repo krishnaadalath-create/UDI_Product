@@ -1,0 +1,5 @@
+customer_id,name,email,country
+C1,Acme Ltd,billing@acme.com,GB
+C2,Globex,ap@globex.com,US
+C4,Umbrella,finance@umbrella.com,DE
+C5,Hooli,accounts@hooli.com,US

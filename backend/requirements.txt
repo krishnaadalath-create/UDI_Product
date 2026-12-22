@@ -17,4 +17,7 @@ defusedxml>=0.7
 boto3>=1.34
 signxml>=4.0  # SAML signature verification (SHA-1 refused by default)
 lxml>=5
-psycopg[binary]>=3.1  # PostgreSQL driver: UDI_DATABASE_URL=postgresql+psycopg://...
+psycopg[binary]>=3.1  # PostgreSQL driver: UDI_DATABASE_URL=postgresql+psycopg://..., and database connections to PostgreSQL
+oracledb>=2.0         # Oracle connections (thin mode: no Oracle client needed; TNS aliases, descriptors, JDBC-style addresses)
+pymysql>=1.1          # MySQL / MariaDB connections
+pyodbc>=5.0           # ODBC connections and SQL Server; needs an ODBC driver manager (unixODBC on Linux) and the vendor's ODBC driver

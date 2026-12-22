@@ -22,6 +22,7 @@ from udi.engine.executor import Executor, FlowInvalid
 from udi.engine.graph import Flow, validate_flow
 from udi.engine.store import Store
 from udi.sdk import ConnectionConfig, ConnectorError, ConnectorRegistry
+from udi.connectors.database import spec as dbfiles
 from udi.sdk.egress import policy_context
 
 log = logging.getLogger("udi.agent")
@@ -118,7 +119,7 @@ class RunManager:
             store.set_control(run_id, a.get("control") if a.get("control") in ("PAUSE", "CANCEL") else None)
             reporter.start()
             ex = Executor(self._registry(resolved, types), store, should_stop=self.rt._stop.is_set)
-            with policy_context(self.rt.policy.egress_policy()):
+            with policy_context(self.rt.policy.egress_policy()), dbfiles.file_dirs_context(self.rt.policy.allowed_dirs):
                 ex.execute(run_id, a.get("targets"))
         except FlowInvalid as e:
             self._fail(run_id, f"FlowInvalid: {e}")
